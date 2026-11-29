@@ -17,7 +17,7 @@ function dataset(backup){
   const {exportedAt,auditArchive,...records}=backup;
   return JSON.stringify(stable(records));
 }
-window.prepareCapTable=async (doc,identity,attachments)=>{
+window.prepareWebOSProject=async (doc,identity,attachments)=>{
   let blobs=new Map();
   if(doc){
     if(doc.backup?.app!=='captable' || doc.backup.version!==1)throw Error('Invalid Cap Table backup.');

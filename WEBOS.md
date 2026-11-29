@@ -4,6 +4,8 @@ This checkout comes from src/cap-table and the MIT license in HeyPuter/everythin
 
 Each .captable file holds one company's versioned upstream backup, native transaction journal, ownership records and referenced attachment bytes. The hosted store uses memory for its journal and documents. WebOS Files owns the saved revision. webos/index.mjs mounts the Desktop document host. webos/editor.js prepares an isolated native workspace before swapping to a new document, using the host's mountJsonProject and projectAttachments APIs. The backup is checked with the upstream importer and its equity records must match the loaded journal. WebOS supplies the account identity. The app's reports, grant calculations and certificates remain owned by Cap Table. Live financing, investor invitations and payment services are separate candidates. Accounting overlaps financial reporting.
 
+The native document loads the viewer’s project-frame-storage.js before its modules. The host mountFramedJsonProject gives that document private in-memory Web Storage and disables native IndexedDB.
+
 ## Physical phone replay
 
 1. Open Cap Table from Office, add two test stakeholders, then issue common shares to one of them. Open Cap table and check the outstanding shares and ownership.

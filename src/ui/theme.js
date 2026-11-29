@@ -8,7 +8,8 @@ export function applyTheme(mode) {
   } else {
     delete rootEl.dataset.theme;
   }
-  try {
+  // The hosted theme is already part of the portable project.
+  if (!import.meta.env?.PROD) try {
     if (mode === 'light' || mode === 'dark') localStorage.setItem(LS_KEY, mode);
     else localStorage.removeItem(LS_KEY);
   } catch {}
