@@ -53,12 +53,12 @@ export async function openCompanyPortfolio() {
       el('p.field-hint', {}, 'Each company has its own securities, currency, and local calendar.'),
       el('div.table-wrap', { tabindex: 0, role: 'region', 'aria-label': 'Company ownership totals' },
         el('table.data.company-ownership', { 'aria-label': 'Company ownership summary' },
-          el('thead', {}, el('tr', {}, columns.map(title => el('th', { scope: 'col' }, title)), el('th', { scope: 'col' }, 'Workspace'))),
+          el('thead', {}, el('tr', {}, columns.map(title => el('th', { scope: 'col' }, title)))),
         el('tbody', {}, rows.map(row => el('tr', {},
-          el('th', { scope: 'row' }, row.name),
-          values(row).slice(1).map(value => el('td', {}, typeof value === 'number' ? shares(value) : value)),
-          el('td', {}, row.id === store.activeCompanyId ? 'Open'
-            : el('button.btn.btn-ghost', { type: 'button', 'aria-label': `Open ${row.name}`, onclick: () => open(row.id) }, 'Open'))))))),
+          el('th', { scope: 'row' }, row.id === store.activeCompanyId
+            ? el('span', {}, row.name, el('span.small.muted.issuer-current', {}, 'Current'))
+            : el('button.btn.btn-ghost', { type: 'button', 'aria-label': `Open ${row.name}`, onclick: () => open(row.id) }, row.name)),
+          values(row).slice(1).map(value => el('td', {}, typeof value === 'number' ? shares(value) : value))))))),
       status, add,
       el('button.btn.btn-ghost', { type: 'button', onclick: () => downloadFile(
         'cap-table-companies.csv', toCSV([columns, ...rows.map(values)]), 'text/csv;charset=utf-8') }, 'Export company summary'));

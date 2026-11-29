@@ -1004,9 +1004,25 @@ table.data .col-class {
   margin: 6px 0 0;
 }
 
-.company-ownership td:nth-child(n + 3),
-.company-ownership th:nth-child(4) {
+.company-ownership td:nth-child(n + 3) {
   white-space: nowrap;
+}
+
+.company-ownership.data :is(th, td) {
+  padding: 8px 10px;
+}
+
+.company-ownership.data thead th {
+  white-space: normal;
+}
+
+.company-ownership.data tbody th {
+  text-transform: none;
+}
+
+.company-ownership .issuer-current {
+  display: block;
+  font-weight: 400;
 }
 
 .company-add {
