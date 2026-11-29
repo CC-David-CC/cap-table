@@ -12,7 +12,7 @@ import {
   moneyWhole, moneyCompact, sharePrice, shares, pct, currencySymbol, monthLabel,
   amountValue, dateLong,
 } from '../lib/format.js';
-import { parseNum, stillTyping, todayISO, clamp, round2, takeHashParam } from '../lib/util.js';
+import { parseNum, stillTyping, clamp, round2, takeHashParam } from '../lib/util.js';
 
 /* Draft survives store-driven re-renders (module scope, not persisted). */
 const EMPTY_DRAFT = { name: '', preMoney: '', investment: '', poolPct: '' };
@@ -104,7 +104,7 @@ export function roundsView() {
      against; this only decides what to say about the answer. */
   function coverHiringPlan() {
     const db = store.db;
-    const forecast = poolForecast(db, store.hiring, { from: todayISO() });
+    const forecast = poolForecast(db, store.hiring, { from: store.today() });
     if (!forecast.planned) {
       toast('Add roles to the hiring plan first', { icon: 'alert' });
       return;
@@ -147,7 +147,7 @@ export function roundsView() {
 
   /* The plan's shortfall, said where the guess used to be typed. */
   function poolHint() {
-    const forecast = poolForecast(store.db, store.hiring, { from: todayISO() });
+    const forecast = poolForecast(store.db, store.hiring, { from: store.today() });
     if (!forecast.planned) {
       return el('p.field-hint', {},
         'Target unallocated pool after close, topped up pre-money. Leave empty to skip. '

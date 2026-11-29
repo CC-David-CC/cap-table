@@ -45,7 +45,7 @@ import {records,documents,user} from './project-storage.js';
  */
 
 import { AuditJournal, AUDIT_FIELDS, AuditRecoveryError, auditChanges, pruneProvenance } from './audit.js';
-import { uid, tidy, todayISO, NUM_MAX } from './util.js';
+import { uid, tidy, todayISO, normalizeTimeZone, NUM_MAX } from './util.js';
 import { normalizeCurrency } from './format.js';
 import { getKV, readKV, compareAndSetKV, deleteKV, KVConflictError, KVReadError } from './kv.js';
 import {
@@ -532,6 +532,7 @@ export class Store extends EventTarget {
       if (legacy) plans = Store.sanitizePlans([legacy]);
     }
     if (plans.length) poolAuthorized = plans.reduce((a, plan) => a + plan.reserve, 0);
+    const timeZone = normalizeTimeZone(raw.timeZone);
     return {
       name: str(raw.name).slice(0, 120),
       /* The defaults stand in for a field the record never had - a company
@@ -542,6 +543,7 @@ export class Store extends EventTarget {
       entityType: raw.entityType === undefined ? base.entityType : str(raw.entityType).slice(0, 40),
       jurisdiction: raw.jurisdiction === undefined ? base.jurisdiction : str(raw.jurisdiction).slice(0, 60),
       currency: normalizeCurrency(raw.currency),
+      ...(timeZone ? { timeZone } : {}),
       incorporated: str(raw.incorporated).slice(0, 10),
       plans,
       poolAuthorized,
@@ -2476,8 +2478,7 @@ export class Store extends EventTarget {
     };
   }
 
-  async #loadCompany(attempt = 0) {
-    const loading = this.activeCompanyId;
+  async #readCompany(loading, attempt = 0) {
     const journal = new AuditJournal(loading);
     const pending = [];
     const observedHead = (await journal.head()).value;
@@ -2523,7 +2524,7 @@ export class Store extends EventTarget {
     const latestHead = (await journal.head()).value;
     if (latestHead.latest !== observedHead.latest) {
       if (attempt >= 3) throw new AuditRecoveryError('The company is changing in another session. Try loading it again.');
-      return this.#loadCompany(attempt + 1);
+      return this.#readCompany(loading, attempt + 1);
     }
     /* Sanitized into locals and assigned together. A sanitizer that refuses
        a record - a scenario carrying a field this version does not know -
@@ -2548,11 +2549,17 @@ export class Store extends EventTarget {
     const hiring = Store.sanitizeHiring(stored.hiring);
     const activity = Store.sanitizeActivity(stored.activity);
     const restorePoints = Store.sanitizeRestorePoints(stored.restorePoints);
-    Object.assign(this, { settings, company, classes, stakeholders, securities, recoveredHolders: recovered,
-      scenarios, exits, hiring, activity, restorePoints });
+    return { settings, company, classes, stakeholders, securities, recoveredHolders: recovered,
+      scenarios, exits, hiring, activity, restorePoints };
+  }
+
+  async #loadCompany() {
+    const loading = this.activeCompanyId;
+    const model = await this.#readCompany(loading);
+    Object.assign(this, model);
     this.#loadedCompanyId = loading;
     this.#dataEpoch += 1;
-    if (recovered.length) this.dispatchEvent(new Event('recovered'));
+    if (model.recoveredHolders.length) this.dispatchEvent(new Event('recovered'));
   }
 
   /**
@@ -2839,12 +2846,15 @@ export class Store extends EventTarget {
   async updateCompany(patch, { companyId = null } = {}) {
     const committed = await this.#commit('updateCompany', ['company'], () => {
       if (companyId && companyId !== this.activeCompanyId) throw new CompanyChangedError();
+      if (patch.currency !== undefined && normalizeCurrency(patch.currency) !== this.company.currency && this.currencyLocked) {
+        throw refusal('Choose the company currency before recording securities, valuations, or financing plans.');
+      }
       /* A pool size in the patch is a resize effective today. The pool sheet
          comes through resizePool with the date the user picked; this is the
          plain edit, dated the day it was made. */
       const { poolAuthorized, ...rest } = patch;
       let company = Store.sanitizeCompany({ ...this.company, ...rest });
-      if (poolAuthorized !== undefined) company = Store.poolResized(company, poolAuthorized, todayISO());
+      if (poolAuthorized !== undefined) company = Store.poolResized(company, poolAuthorized, this.today());
       this.company = company;
       return this.#committedName();
     }, ['company']);
@@ -2862,7 +2872,7 @@ export class Store extends EventTarget {
     const when = str(date).slice(0, 10);
     if (!when) throw refusal('Pick an effective date.');
     if (!isISODate(when)) throw refusal('Pick a valid effective date.');
-    if (when > todayISO()) throw refusal('The pool can’t be resized as of a future date.');
+    if (when > this.today()) throw refusal('The pool can’t be resized as of a future date.');
     const n = num(size, NaN);
     if (!Number.isInteger(n) || n < 0) throw refusal('Enter the pool size in whole shares.');
     if (this.company.plans.length > 1) {
@@ -3016,7 +3026,7 @@ export class Store extends EventTarget {
         throw new ListFullError(`This company already holds ${MAX_PLANS} equity plans, the most it can keep.`);
       }
       const fields = this.#planFields(input);
-      if (fields.adopted > todayISO()) throw new Error('A plan can’t be adopted as of a future date.');
+      if (fields.adopted > this.today()) throw new Error('A plan can’t be adopted as of a future date.');
       const reserve = num(input.reserve, 0);
       if (!Number.isInteger(reserve) || reserve < 0) throw new Error('Enter the reserve in whole shares.');
       // Resolve recycling targets against all existing plans, not an isolated
@@ -3082,7 +3092,7 @@ export class Store extends EventTarget {
         .map((a) => [a.id, a])).values()];
       const dates = awards.map((a) => securityDate(a)).filter(Boolean).sort();
       if (fields.adopted !== before.adopted) {
-        if (fields.adopted > todayISO()) throw new Error('A plan can’t be adopted as of a future date.');
+        if (fields.adopted > this.today()) throw new Error('A plan can’t be adopted as of a future date.');
         if (dates.length && fields.adopted > dates[0]) {
           const first = awards.find((a) => securityDate(a) === dates[0]);
           throw new Error(`${first.label} was granted on ${dates[0]} under this plan, so it can’t have been adopted after that.`);
@@ -3148,7 +3158,7 @@ export class Store extends EventTarget {
         // With no plans left, the legacy mirror must be empty too, or the
         // migration recreates the deleted plan. The journal keeps its history.
         poolHistory: !plans.length ? [] : reserve > 0
-          ? [...this.company.poolHistory, { date: todayISO(), before: aggregate, after: aggregate - reserve, seq: Store.nextPoolSeq(this.company) }]
+          ? [...this.company.poolHistory, { date: this.today(), before: aggregate, after: aggregate - reserve, seq: Store.nextPoolSeq(this.company) }]
           : this.company.poolHistory,
       });
       this.hiring = Store.sanitizeHiring(this.hiring.map((h) => (h.planId === id ? { ...h, planId: '' } : h)));
@@ -3165,7 +3175,7 @@ export class Store extends EventTarget {
     const when = str(date).slice(0, 10);
     if (!when) throw refusal('Pick an effective date.');
     if (!isISODate(when)) throw refusal('Pick a valid effective date.');
-    if (when > todayISO()) throw refusal('A reserve can’t be resized as of a future date.');
+    if (when > this.today()) throw refusal('A reserve can’t be resized as of a future date.');
     const n = num(size, NaN);
     if (!Number.isInteger(n) || n < 0) throw refusal('Enter the reserve in whole shares.');
     return this.#commit('resizePlanReserve', ['company'], ({ securities }) => {
@@ -3215,7 +3225,7 @@ export class Store extends EventTarget {
     const when = str(date).slice(0, 10);
     if (!when) throw refusal('Pick the transfer date.');
     if (!isISODate(when)) throw refusal('Pick a valid transfer date.');
-    if (when > todayISO()) throw refusal('A transfer can’t be dated in the future.');
+    if (when > this.today()) throw refusal('A transfer can’t be dated in the future.');
     const q = num(quantity, NaN);
     if (!Number.isInteger(q) || q <= 0) throw refusal('Enter how many shares move, in whole shares.');
     if (fromPlanId === toPlanId) throw refusal('Pick two different plans.');
@@ -3267,7 +3277,7 @@ export class Store extends EventTarget {
     const when = str(date).slice(0, 10);
     if (!when) throw refusal('Pick the retirement date.');
     if (!isISODate(when)) throw refusal('Pick a valid retirement date.');
-    if (when > todayISO()) throw refusal('A plan can’t be retired as of a future date.');
+    if (when > this.today()) throw refusal('A plan can’t be retired as of a future date.');
     // The hiring plan is always written - see deletePlan.
     const keys = ['company', 'hiring'];
     return this.#commit('retirePlan', keys, ({ securities }) => {
@@ -6296,7 +6306,7 @@ export class Store extends EventTarget {
     return this.#commit('saveScenario', ['scenarios'], () => {
       // Saved against the table as it stands: saving is itself the refresh.
       const scenario = Store.sanitizeScenarios([{
-        ...input, asOf: input.asOf || todayISO(), basisDigest: capTableDigest(this.db), id: input.id || uid(),
+        ...input, asOf: input.asOf || this.today(), basisDigest: capTableDigest(this.db), id: input.id || uid(),
       }])[0];
       scenario.updatedAt = Date.now();
       const i = this.scenarios.findIndex((s) => s.id === scenario.id);
@@ -6363,7 +6373,7 @@ export class Store extends EventTarget {
   async saveExitScenario(input) {
     return this.#commit('saveExitScenario', ['exits'], () => {
       const scenario = Store.sanitizeExits([{
-        ...input, asOf: input.asOf || todayISO(), basisDigest: capTableDigest(this.db), id: input.id || uid(), updatedAt: Date.now(),
+        ...input, asOf: input.asOf || this.today(), basisDigest: capTableDigest(this.db), id: input.id || uid(), updatedAt: Date.now(),
       }])[0];
       if (!scenario) throw new Error('Enter an exit value first.');
       const i = this.exits.findIndex((s) => s.id === scenario.id);
@@ -6626,14 +6636,14 @@ export class Store extends EventTarget {
   }
 
   /** Every attachment on the active company, for the export manifest. */
-  attachmentManifest() {
+  attachmentManifest(model = this) {
     const rows = [];
-    for (const s of this.securities) {
+    for (const s of model.securities) {
       for (const a of s.attachments || []) {
         rows.push({ record: s.label, securityId: s.id, name: a.name, path: a.path });
       }
     }
-    for (const v of this.company.valuations || []) {
+    for (const v of model.company.valuations || []) {
       for (const a of v.attachments || []) {
         rows.push({ record: `409A ${v.date}`, valuationId: v.id, name: a.name, path: a.path });
       }
@@ -7141,30 +7151,53 @@ export class Store extends EventTarget {
     return { ...data, auditArchive: await this.exportAudit({ onProgress }) };
   }
 
+  async #readProjectCompanies() {
+    const companies = [];
+    for (const { id, label } of this.companies) {
+      const model = id === this.activeCompanyId ? this : await this.#readCompany(id);
+      companies.push({ id, label, backup: this.exportAll(model), restorePoints: model.restorePoints });
+    }
+    return companies;
+  }
+
+  today(now = new Date()) {
+    return todayISO(this.company.timeZone, now);
+  }
+
+  get currencyLocked() {
+    return !!(this.securities.length || this.company.valuations.length || this.scenarios.length ||
+      this.exits.length || this.hiring.length || this.classes.some(shareClass => shareClass.pricePerShare));
+  }
+
+  projectCompanies() {
+    return this.#enqueue(() => this.#readProjectCompanies());
+  }
+
   /** Save the local project's records, journal and files at one write boundary. */
   exportProject(capture) {
     return this.#enqueue(async () => {
-      const backup = { ...this.exportAll(), auditArchive: await this.exportAudit() };
-      return capture(backup, this.restorePoints);
+      const companies = await this.#readProjectCompanies();
+      if (companies.length === 1) companies[0].backup.auditArchive = await this.exportAudit();
+      return capture(companies, this.activeCompanyId);
     });
   }
 
-  exportAll() {
+  exportAll(model = this) {
     return {
       app: 'captable',
       version: 1,
       exportedAt: new Date().toISOString(),
-      company: this.company,
-      classes: this.classes,
-      stakeholders: this.stakeholders,
-      securities: this.securities,
-      scenarios: this.scenarios,
-      exits: this.exits,
-      hiring: this.hiring,
-      activity: this.activity,
+      company: model.company,
+      classes: model.classes,
+      stakeholders: model.stakeholders,
+      securities: model.securities,
+      scenarios: model.scenarios,
+      exits: model.exits,
+      hiring: model.hiring,
+      activity: model.activity,
       // What files belong to this backup. Contents stay in the user's own
       // project file; the manifest tells a backup which paths are its.
-      attachmentManifest: this.attachmentManifest(),
+      attachmentManifest: this.attachmentManifest(model),
     };
   }
 

@@ -10,10 +10,9 @@ import { attentionCard } from '../ui/attention.js';
 import { store } from '../lib/store.js';
 import { attentionItems, dbAsOf } from '../lib/captable.js';
 import { shares, moneyWhole } from '../lib/format.js';
-import { todayISO } from '../lib/util.js';
 
 export function attentionView() {
-  const today = todayISO();
+  const today = store.today();
   /* Today's snapshot, the table the card below reads: read live, the tiles
      counted a future-dated cancellation as already made and read no items
      over a card listing one. */

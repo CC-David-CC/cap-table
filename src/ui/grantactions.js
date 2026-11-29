@@ -30,7 +30,7 @@ import {
 import {
   shares as fmtShares, sharePrice, money, moneyWhole, moneyUSD, dateLong, amountValue, countLabel,
 } from '../lib/format.js';
-import { parseNum, todayISO } from '../lib/util.js';
+import { parseNum } from '../lib/util.js';
 
 const numInput = (attrs = {}) => el('input.input', {
   type: 'text', inputmode: 'numeric', autocomplete: 'off', ...attrs,
@@ -110,7 +110,7 @@ const claimed = (award) => (award.kind === 'rsu' ? rsuSettled(award) : grantExer
  * it, so it is what the sheet opens on.
  */
 function openingDate(award, { cutoff = '' } = {}) {
-  const today = todayISO();
+  const today = store.today();
   const granted = award.grantDate || award.date || '';
   const when = cutoff && cutoff < today ? cutoff : today;
   return granted > when ? granted : when;
@@ -130,7 +130,7 @@ function exerciseClassId(grant) {
 
 /** The lifecycle menu for one grant: exercise, cancel. */
 export function openGrantActions(grant) {
-  const today = todayISO();
+  const today = store.today();
   const status = grantStatus(grant, today);
   const remaining = grantOutstanding(grant);
   /* Measured on the day the exercise form opens on - the last day the grant
@@ -559,7 +559,7 @@ export function spreadLines(db, grant, quantity, date) {
 
 /** The lifecycle menu for one RSU award: settle, cancel. */
 export function openRsuActions(award) {
-  const today = todayISO();
+  const today = store.today();
   const remaining = rsuOutstanding(award);
   const settled = rsuSettled(award);
   // An RSU has no early settlement: nothing but vested units can be settled -
@@ -747,7 +747,7 @@ export function cancelDayFor(award, left) {
     .filter((s) => s.kind === 'shares' && !s.fromTransferId && s.date
       && (award.kind === 'rsu' ? s.fromRsuId : s.fromOptionId) === award.id)
     .reduce((a, s) => (a && a >= s.date ? a : s.date), '');
-  const today = todayISO();
+  const today = store.today();
   if (latest && latest > left && latest <= today && claimed <= vestedOn(latest)) return latest;
   return today;
 }
@@ -781,7 +781,7 @@ async function undoCancel(grant, { n, previously, history, words }) {
 }
 
 export function openCancelForm(grant, { quantity = null, date = null } = {}) {
-  const today = todayISO();
+  const today = store.today();
   const remaining = grantOutstanding(grant);
   const words = WORDS[grant.kind] || WORDS.option;
 

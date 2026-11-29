@@ -22,7 +22,6 @@ import {
   isAntiDilutionShares, plansOf, awardPlanId,
 } from '../lib/captable.js';
 import { shares, sharesLabel, pct, sharePrice, money, moneyWhole, moneyUSD, dateLong } from '../lib/format.js';
-import { todayISO } from '../lib/util.js';
 
 const FILTERS = [
   { value: 'all', label: 'All' },
@@ -127,7 +126,7 @@ export function securitiesView() {
       return;
     }
 
-    const today = todayISO();
+    const today = store.today();
     aheadIndex = indexAhead(today);
     const table = el('table.data', { style: { minWidth: '820px' } },
       el('caption.visually-hidden', {}, 'Securities'),
@@ -496,7 +495,7 @@ export function securitiesView() {
       ? store.security(s.fromWarrantId) : null;
     const unexercises = warrant?.kind === 'warrant'
       ? ` It is the record of ${warrant.label}’s exercise: the ${shares(s.quantity)} rights go back onto the warrant, `
-        + `${warrant.expires && warrant.expires < todayISO() ? 'lapsed unexercised' : 'outstanding again'}.`
+        + `${warrant.expires && warrant.expires < store.today() ? 'lapsed unexercised' : 'outstanding again'}.`
       : '';
     /* A transfer leg is one half of an event: deleting it undoes the transfer,
        so the other leg goes with it and the certificate they came off reopens
@@ -599,7 +598,7 @@ export function securitiesView() {
         // Only where there is something to export: a table without negotiated terms has an empty report.
         financingTermsRows(store.db).length > 1
           ? el('button.btn.btn-ghost', {
-            onclick: () => downloadFile(`financing-terms-${todayISO()}.csv`, toCSV(financingTermsRows(store.db)), 'text/csv'),
+            onclick: () => downloadFile(`financing-terms-${store.today()}.csv`, toCSV(financingTermsRows(store.db)), 'text/csv'),
           }, 'Export financing terms')
           : null,
         el('button.btn.btn-primary', {

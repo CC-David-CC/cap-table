@@ -85,9 +85,29 @@ export function parseMultiple(value) {
   return parseNum(String(value ?? '').replace(/\s*x\s*$/i, ''));
 }
 
-/** Today as 'YYYY-MM-DD' in local time. */
-export function todayISO() {
-  const d = new Date();
+const companyDateFormats = new Map();
+
+export function normalizeTimeZone(zone) {
+  if (typeof zone !== 'string' || !zone || (zone !== 'UTC' && !zone.includes('/'))) return '';
+  if (!companyDateFormats.has(zone)) {
+    try {
+      companyDateFormats.set(zone, new Intl.DateTimeFormat('en-CA', {
+        timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+      }));
+    } catch {
+      return '';
+    }
+  }
+  return zone;
+}
+
+/** Today as 'YYYY-MM-DD' in the issuer's time zone or the device's calendar. */
+export function todayISO(zone, d = new Date()) {
+  if (normalizeTimeZone(zone)) {
+    const { year, month, day } = Object.fromEntries(companyDateFormats.get(zone)
+      .formatToParts(d).map(part => [part.type, part.value]));
+    return `${year}-${month}-${day}`;
+  }
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 

@@ -1,3 +1,4 @@
+import { store } from '../lib/store.js';
 /**
  * Forms for negotiated financing terms - the structured inputs financing.js
  * validates - and for the assumptions a round scenario is modeled under.
@@ -16,7 +17,7 @@
  */
 import { el } from './dom.js';
 import { field, flagInvalid } from './bits.js';
-import { uid, todayISO, parseNum } from '../lib/util.js';
+import { uid, parseNum } from '../lib/util.js';
 import { money, moneyWhole, shares, sharesLabel, pct, percentValue, amountValue, dateLong, currencySymbol } from '../lib/format.js';
 
 /* Dates in prose read the way every other date in the app reads ("Jun 1,
@@ -99,7 +100,7 @@ export const BASIS_LABELS = {
  *                  months of dividends they never accrued could not be
  *                  recovered.
  */
-export function preferredTermsEditor(existing, { date: workingDate = todayISO() } = {}) {
+export function preferredTermsEditor(existing, { date: workingDate = store.today() } = {}) {
   const previous = existing?.preferredTerms || [];
   const last = previous.at(-1) || {};
   const enabled = check('Append a dated cap or dividend amendment');
@@ -222,7 +223,7 @@ export function securityTermsEditor(db, existing, kind) {
   const basis = select('Participation ownership basis', Object.entries(BASIS_LABELS), 'fixed');
   const fraction = input('Contractual participation (%)', '10');
   const limit = input('Maximum participation cash (optional)');
-  const start = input('Right eligible from', todayISO(), 'date');
+  const start = input('Right eligible from', store.today(), 'date');
   const end = input('Right eligible until', '', 'date');
   const agreement = reference('Pro-rata agreement reference');
   const financings = input('Applicable financing IDs', '*');
@@ -243,7 +244,7 @@ export function securityTermsEditor(db, existing, kind) {
   const convertible = kind === 'safe' || kind === 'note';
   const mfnEnabled = check('Record a most-favored-nation clause');
   const mfnAgreement = reference('MFN agreement reference');
-  const mfnStart = input('MFN eligibility start', todayISO(), 'date');
+  const mfnStart = input('MFN eligibility start', store.today(), 'date');
   const mfnEnd = input('MFN eligibility end', '', 'date');
   const scope = ['valuationCap', 'discount', ...(kind === 'safe' ? ['safeType'] : [])]
     .map((key) => ({ key, ...check(`MFN covers ${{ valuationCap: 'the valuation cap', discount: 'the discount', safeType: 'the SAFE money convention' }[key]}`, key !== 'safeType') }));
@@ -254,7 +255,7 @@ export function securityTermsEditor(db, existing, kind) {
     // In the words the elections themselves are described in: an uncapped SAFE read "cap $0".
     ...candidates.map((s) => [s.id, `${s.label} · ${dateLong(s.date)} · ${termWords({ valuationCap: s.valuationCap, discount: s.discount })}`]),
   ], '');
-  const electionDate = input('MFN election date', todayISO(), 'date');
+  const electionDate = input('MFN election date', store.today(), 'date');
   const evidence = reference('MFN election evidence');
   const electionFinancings = input('MFN election financing IDs', '*');
   const mfnNode = !convertible ? null : group('Most-favored-nation terms', !!old.mfn,
@@ -282,7 +283,7 @@ export function securityTermsEditor(db, existing, kind) {
     ['payment', 'Payment of accrued or declared dividends'],
     ['declared', 'Declared dividend'],
   ], 'payment');
-  const eventDate = input('Dividend event date', todayISO(), 'date');
+  const eventDate = input('Dividend event date', store.today(), 'date');
   const amount = input('Dividend cash amount');
   const eventEvidence = reference('Dividend event evidence');
   /* Only a certificate in a preferred class with dividend terms can carry a
@@ -360,7 +361,7 @@ export function securityTermsEditor(db, existing, kind) {
  */
 export function financingEditor(db, initial = {}, onChange = () => {}) {
   const holderOf = (s) => db.stakeholders.find((h) => h.id === s.stakeholderId)?.name || s.label;
-  const date = input('Model date', initial.asOf || todayISO(), 'date');
+  const date = input('Model date', initial.asOf || store.today(), 'date');
   const id = input('Financing ID', initial.financing?.id || uid());
   const mode = select('Round size convention', [
     ['fixed', 'Fixed total (elected checks fit inside)'],

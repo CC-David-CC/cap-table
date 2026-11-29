@@ -14,7 +14,7 @@ import { field, flagInvalid, holderOptionLabel, holderNamed } from './bits.js';
 import { store, Store, isRefusal } from '../lib/store.js';
 import { STAKEHOLDER_KINDS, hasVesting, vestedQuantity } from '../lib/captable.js';
 import { shares as fmtShares, money, currencySymbol, amountValue, countLabel } from '../lib/format.js';
-import { parseNum, todayISO } from '../lib/util.js';
+import { parseNum } from '../lib/util.js';
 
 const NEW_HOLDER = '__new__';
 const COMPANY = '__company__';
@@ -24,7 +24,7 @@ export function openTransferForm(cert, { onDone = null } = {}) {
      moves shares before they exist, and a sheet opened on a day the store
      refuses - and the date field's `min` blocked before the app could say
      why - proposed a date it could not submit. */
-  const today = cert.date > todayISO() ? cert.date : todayISO();
+  const today = cert.date > store.today() ? cert.date : store.today();
   const seller = store.stakeholder(cert.stakeholderId);
 
   // Floored at the certificate's own date, as the lifecycle pickers are at

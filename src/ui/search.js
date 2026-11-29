@@ -30,7 +30,6 @@ import {
   plansOf, awardPlanId, planBalances, planIsOpen,
 } from '../lib/captable.js';
 import { shares, moneyCompact, dateLong, countLabel } from '../lib/format.js';
-import { todayISO } from '../lib/util.js';
 
 /** Result groups, in the order they appear, wearing the nav's own icons. */
 const GROUPS = [
@@ -157,7 +156,7 @@ export function securitySummary(security, asOf, securities = store.securities) {
  */
 function buildIndex({ routes, navigate, close }) {
   const items = [];
-  const asOf = todayISO();
+  const asOf = store.today();
 
   for (const holder of store.stakeholders) {
     const kind = stakeholderKindInfo(holder.kind);

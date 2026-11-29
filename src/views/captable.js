@@ -15,7 +15,7 @@ import {
 import {
   shares, sharesLabel, pct, money, moneyWhole, sharePrice, dateLong, dateShort, currencyCode, decimalValue,
 } from '../lib/format.js';
-import { toCSV, downloadFile, todayISO } from '../lib/util.js';
+import { toCSV, downloadFile } from '../lib/util.js';
 
 /* Module-level so the toggles survive store-driven re-renders.
    `asOfInput` is empty for "today" rather than today's date, so leaving the
@@ -60,7 +60,7 @@ export function capTableView() {
   const reportWrap = el('div.print-only');
   const root = el('div');
 
-  const asOfDate = () => asOfInput || todayISO();
+  const asOfDate = () => asOfInput || store.today();
 
   // Whether the last render found nothing outstanding on the date in force.
   let nothingToReport = false;
@@ -473,7 +473,7 @@ export function capTableView() {
     exportBtn,
     printBtn);
 
-  const today = todayISO();
+  const today = store.today();
   /* Past dates only, like the date field's own max. Securities issued today
      are already the "Today" chip's view - a second chip for the same date
      could never even show itself as selected, because picking today's date
@@ -569,7 +569,7 @@ export function capTableView() {
  * mechanism, exactly as it is for the stakeholder statement.
  */
 function buildReport(db, asOf, { includePool }) {
-  const today = todayISO();
+  const today = store.today();
   const out = sharesOutstanding(db.securities);
   const fd = fullyDiluted(db.securities, db.company, { includePool });
   const raised = capitalRaised(db.securities);

@@ -9,7 +9,7 @@ import { capTableDigest, termDate } from '../lib/financing.js';
 import {
   money, moneyWhole, moneyCompact, sharePrice, shares, sharesLabel, pct, currencySymbol, amountValue, percentValue,
 } from '../lib/format.js';
-import { parseNum, stillTyping, todayISO, takeHashParam } from '../lib/util.js';
+import { parseNum, stillTyping, takeHashParam } from '../lib/util.js';
 import { ownershipChart } from '../charts/ownership.js';
 
 /* Draft survives store-driven re-renders (module scope, not persisted). */
@@ -124,7 +124,7 @@ export function exitView() {
 
   /* The day the sale closes: notes have accrued to it, dividends have
      accrued to it, and a certificate dated after it is not on the table. */
-  const dateInput = el('input.input', { type: 'date', value: draft.asOf || todayISO(), 'aria-label': 'Exit model date', onchange: () => sync() });
+  const dateInput = el('input.input', { type: 'date', value: draft.asOf || store.today(), 'aria-label': 'Exit model date', onchange: () => sync() });
   const nameInput = el('input.input', {
     type: 'text', value: draft.name, placeholder: 'Acquisition', maxlength: 80, 'aria-label': 'Scenario name',
   });
@@ -607,7 +607,7 @@ export function exitView() {
               loadScenario(s);
               nameInput.value = draft.name;
               exitInput.value = draft.exitValue;
-              dateInput.value = draft.asOf || todayISO();
+              dateInput.value = draft.asOf || store.today();
               /* The two assumption controls are already on screen, so they
                  are moved by hand rather than rebuilt - loading a chip left
                  whichever assumptions happened to be selected in place, and

@@ -24,7 +24,7 @@ import { preferredTermsEditor } from './financingterms.js';
 import {
   shares as fmtShares, sharePrice, money, moneyWhole, dateLong, amountValue, currencySymbol, percentValue,
 } from '../lib/format.js';
-import { parseNum, parseMultiple, todayISO, uid } from '../lib/util.js';
+import { parseNum, parseMultiple, uid } from '../lib/util.js';
 
 const NEW_HOLDER = '__new__';
 const NEW_CLASS = '__new__';
@@ -61,7 +61,7 @@ export function openCloseRound(opts) {
      class refused as ambiguous. */
   const sameName = (name) => (c) => c.name.trim().toLowerCase() === name.trim().toLowerCase();
   const existing = terms.name ? preferred.find(sameName(terms.name)) : null;
-  const openingDate = result.modelDate || terms.asOf || todayISO();
+  const openingDate = result.modelDate || terms.asOf || store.today();
   const state = {
     step: 'setup',
     date: openingDate,
@@ -296,7 +296,7 @@ export function openCloseRound(opts) {
       // The picker's own floor matches the split and adjustment guards below.
       ...(floor ? { min: floor } : {}),
       onchange: (e) => {
-        const refused = remodel(e.target.value || todayISO());
+        const refused = remodel(e.target.value || store.today());
         if (refused) {
           e.target.value = state.date;
           flagInvalid(dateInput, refused);

@@ -27,7 +27,7 @@ import {
 } from '../lib/captable.js';
 import { planOptionLabel } from './planform.js';
 import { shares, percentValue, monthLabel, amountValue } from '../lib/format.js';
-import { parseNum, todayISO } from '../lib/util.js';
+import { parseNum } from '../lib/util.js';
 import { monthColumns, monthAxis } from '../charts/months.js';
 
 /** The plan a planned grant draws from when its row names none: the most recently adopted open plan. */
@@ -36,7 +36,7 @@ export function defaultPlan(plans = plansOf(store.company).filter((p) => planIsO
 }
 
 /** 'YYYY-MM' for a month input's default: the month after this one. */
-function nextMonth(from = todayISO()) {
+function nextMonth(from = store.today()) {
   const [y, m] = from.slice(0, 7).split('-').map(Number);
   const month = m === 12 ? 1 : m + 1;
   const year = m === 12 ? y + 1 : y;
@@ -80,7 +80,7 @@ export function openHireForm(existing = null) {
   /* The register as it stands, records dated ahead included: the dashboard
      and cap table count those from their dates, so "today's" figure here
      was not today's when a grant or certificate was dated ahead. */
-  const ahead = store.securities.filter((s) => countsInDiluted(s) && securityDate(s) > todayISO()).length;
+  const ahead = store.securities.filter((s) => countsInDiluted(s) && securityDate(s) > store.today()).length;
   const sharesField = field('Shares per hire', sharesInput);
   /* The plan the grants are expected to come from, once there is more than
      one to choose between. A row saved with none draws the default
@@ -263,7 +263,7 @@ function runwayChart(forecast) {
 export function hiringPlanCard({ onCover = null } = {}) {
   const plan = store.hiring;
   const forecast = poolForecast(store.db, plan, {
-    from: todayISO(), months: POOL_FORECAST_MONTHS,
+    from: store.today(), months: POOL_FORECAST_MONTHS,
   });
 
   const addBtn = el('button.btn.btn-ghost', {

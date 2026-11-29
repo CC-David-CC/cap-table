@@ -27,7 +27,7 @@ import { openClassForm } from '../views/classes.js';
 import { store, isRefusal } from '../lib/store.js';
 import { attentionItems, convertibleValue, deadline83b, DAYS_83B, currentFMV, dbAsOf } from '../lib/captable.js';
 import { shares, moneyWhole, dateLong } from '../lib/format.js';
-import { todayISO, daysBetween, monthsBetween, addDaysISO } from '../lib/util.js';
+import { daysBetween, monthsBetween, addDaysISO } from '../lib/util.js';
 
 const ITEM_ICON = {
   'grant-expired': 'alert',
@@ -147,7 +147,7 @@ function overdueText(item, today) {
  * neither is guessed at.
  */
 function openMaturityForm(note) {
-  const today = todayISO();
+  const today = store.today();
   const holder = store.stakeholder(note.stakeholderId)?.name || 'the holder';
   const dateInput = el('input.input', {
     type: 'date', value: note.maturityDate || today, min: note.date || null,
@@ -239,7 +239,7 @@ function openMaturityForm(note) {
  * it is a fact about the shares, and it stops the app asking again.
  */
 function open83bForm(cert) {
-  const today = todayISO();
+  const today = store.today();
   const holder = store.stakeholder(cert.stakeholderId)?.name || 'the holder';
   /* The window runs from the original purchase - a transfer remainder carries
      that date as `date83b` - so the default and the checks below anchor there,
@@ -361,7 +361,7 @@ async function bulkCancel(items) {
  * shows all) and `onMore` is the link out to the full list.
  */
 export function attentionCard({ limit = null, onMore = null, db = null } = {}) {
-  const today = todayISO();
+  const today = store.today();
   const current = db || dbAsOf(store.db, today);
   const items = attentionItems(current, { asOf: today });
   const shown = limit ? items.slice(0, limit) : items;

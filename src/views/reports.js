@@ -32,7 +32,7 @@ import {
 import {
   money, moneyWhole, moneyCompact, sharePrice, shares, sharesLabel, dateLong, currencyCode,
 } from '../lib/format.js';
-import { toCSV, downloadFile, todayISO, round2, monthsBetween } from '../lib/util.js';
+import { toCSV, downloadFile, round2, monthsBetween } from '../lib/util.js';
 
 const TABS = [
   { value: 'expense', label: 'Stock comp expense' },
@@ -147,7 +147,7 @@ function fill(node, ...children) {
 function expenseTab({ setExporter }) {
   const db = store.db;
   const reporting = reportingOf(db.company);
-  const today = todayISO();
+  const today = store.today();
   const awards = db.securities.filter((s) => s.kind === 'option' || s.kind === 'rsu');
 
   const assumptions = assumptionsCard([
@@ -370,7 +370,7 @@ function exportExpense(report, period, reporting) {
 function rule701Tab({ setExporter }) {
   const db = store.db;
   const reporting = reportingOf(db.company);
-  const today = todayISO();
+  const today = store.today();
   const asOf = () => asOfInput || today;
 
   const assumptions = assumptionsCard([
@@ -574,7 +574,7 @@ function exportRule701(report) {
 
 function form3921Tab({ setExporter }) {
   const db = store.db;
-  const today = todayISO();
+  const today = store.today();
   const thisYear = Number(today.slice(0, 4));
   const all = form3921Report(db, { year: thisYear });
 

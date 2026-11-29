@@ -33,7 +33,7 @@ import {
 import {
   shares, sharesLabel, pct, sharePrice, money, moneyWhole, dateLong, timeAgo, currencyCode, decimalValue, countLabel,
 } from '../lib/format.js';
-import { toCSV, downloadFile, todayISO } from '../lib/util.js';
+import { toCSV, downloadFile } from '../lib/util.js';
 
 /** The stakeholder id in `#/stakeholders/:id`, or null on the list route. */
 export function stakeholderIdFromHash(hash = location.hash) {
@@ -74,7 +74,7 @@ export function stakeholderView({ navigate, id }) {
         el('button.btn.btn-ghost', { onclick: () => navigate('#/stakeholders') }, 'Back to stakeholders')));
   }
 
-  const today = todayISO();
+  const today = store.today();
   const db = dbAsOf(store.db, today);
   const held = db.securities
     .filter((s) => s.stakeholderId === holder.id)

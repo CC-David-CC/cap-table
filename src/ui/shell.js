@@ -3,10 +3,10 @@ import { icon } from './icons.js';
 import { openModal } from './modal.js';
 import { openSecurityForm } from './securityform.js';
 import { openSearch } from './search.js';
+import { openCompanyPortfolio } from './companyportfolio.js';
 import { store } from '../lib/store.js';
 import { setCurrency, timeAgo } from '../lib/format.js';
 import { attentionItems, dbAsOf } from '../lib/captable.js';
-import { todayISO } from '../lib/util.js';
 import { dashboardView } from '../views/dashboard.js';
 import { capTableView } from '../views/captable.js';
 import { securitiesView } from '../views/securities.js';
@@ -173,8 +173,8 @@ export function mountShell(appRoot) {
   const brandCompany = el('button.brand-company', {
     type: 'button',
     'aria-haspopup': 'dialog',
-    title: 'Company settings',
-    onclick: () => { location.hash = '#/settings'; },
+    title: 'Companies',
+    onclick: () => openCompanyPortfolio(),
   });
   const sidebar = el('nav.sidebar', { 'aria-label': 'Main navigation' },
     el('div.brand', {},
@@ -206,7 +206,7 @@ export function mountShell(appRoot) {
      that leads to it on a phone. Recomputed with the nav on every store
      change - one pass over the securities, the same the dashboard makes. */
   const openItems = () => {
-    const today = todayISO();
+    const today = store.today();
     // Today's snapshot, so the pill counts what the list it leads to shows.
     return attentionItems(dbAsOf(store.db, today), { asOf: today }).length;
   };

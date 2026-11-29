@@ -1,10 +1,11 @@
+import { store } from '../lib/store.js';
 /** Small shared view pieces. */
 
 import { el } from './dom.js';
 import { icon } from './icons.js';
 import { stakeholderKindInfo, exerciseCutoff, authorizedOverrun } from '../lib/captable.js';
 import { dateLong, shares, pct } from '../lib/format.js';
-import { daysBetween, todayISO } from '../lib/util.js';
+import { daysBetween } from '../lib/util.js';
 
 /** Instruments start warning about their expiry a quarter out. */
 const EXPIRY_WARN_DAYS = 90;
@@ -259,7 +260,7 @@ export function initials(name) {
  * for a current employee could land on the namesake who left last year with
  * nothing in the list to tell the two apart.
  */
-export function holderOptionLabel(holder, today = todayISO()) {
+export function holderOptionLabel(holder, today = store.today()) {
   const name = holder?.name || 'Unknown holder';
   if (!holder?.departed) return name;
   return `${name} (${holder.departed > today ? 'departing' : 'departed'})`;
@@ -271,7 +272,7 @@ export function holderOptionLabel(holder, today = todayISO()) {
  * the holder page, the list and the search read it in the past tense beside
  * a tile saying the same holder's shares were still being earned.
  */
-export function departureNote(holder, today = todayISO()) {
+export function departureNote(holder, today = store.today()) {
   if (!holder?.departed) return null;
   return `${holder.departed > today ? 'Departs' : 'Departed'} ${dateLong(holder.departed)}`;
 }

@@ -15,7 +15,7 @@ import {
   ANTI_DILUTION_TERMS, hasAntiDilution, conversionPriceOf,
 } from '../lib/captable.js';
 import { shares, sharesLabel, sharePrice, dateLong, currencySymbol, amountValue, decimalValue, countLabel } from '../lib/format.js';
-import { parseNum, parseMultiple, todayISO } from '../lib/util.js';
+import { parseNum, parseMultiple } from '../lib/util.js';
 
 export function classesView({ navigate } = {}) {
   const listWrap = el('div');
@@ -110,7 +110,7 @@ export function classesView({ navigate } = {}) {
          while the dashboard, cap table and holder pages count it from its
          date. Said once, where the two can disagree - the plan figures here
          and on Home differed by a future-dated grant with no word on either. */
-      const today = todayISO();
+      const today = store.today();
       const ahead = db.securities.filter((s) => securityDate(s) > today).length;
       if (ahead) {
         listWrap.append(el('p.small.muted', { style: { margin: '8px 2px 0' } },
@@ -157,7 +157,7 @@ export function classesView({ navigate } = {}) {
   function plansCard(db) {
     const balances = planBalances(db);
     const plans = plansOf(db.company);
-    const today = todayISO();
+    const today = store.today();
     const total = balances.total;
     const sub = plans.length
       ? `${shares(total.authorized)} reserved · ${shares(total.committed)} committed · ${shares(total.unallocated)} unallocated`

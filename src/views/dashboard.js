@@ -11,13 +11,13 @@ import {
 import {
   sharesCompact, shares, moneyCompact, moneyWhole, sharePrice, pct, timeAgo, dateShort,
 } from '../lib/format.js';
-import { todayISO, daysBetween } from '../lib/util.js';
+import { daysBetween } from '../lib/util.js';
 import { ownershipChart } from '../charts/ownership.js';
 import { vestingForecastCard } from '../ui/vestingcard.js';
 import { attentionCard } from '../ui/attention.js';
 
 export function dashboardView({ navigate }) {
-  const today = todayISO();
+  const today = store.today();
   const db = dbAsOf(store.db, today);
   const fd = fullyDiluted(db.securities, db.company);
   const outstanding = sharesOutstanding(db.securities);

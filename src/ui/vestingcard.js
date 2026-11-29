@@ -14,7 +14,7 @@ import { toast } from './toast.js';
 import { store } from '../lib/store.js';
 import { vestingForecast, FORECAST_MONTHS } from '../lib/captable.js';
 import { shares, pct, monthLabel } from '../lib/format.js';
-import { toCSV, downloadFile, todayISO } from '../lib/util.js';
+import { toCSV, downloadFile } from '../lib/util.js';
 import { monthlyVestingChart, cumulativeVestingChart } from '../charts/vesting.js';
 
 /* Module scope, so the choice survives the store-driven re-renders that
@@ -26,7 +26,7 @@ let mode = 'monthly';
  * whole array, or one holder's. `scope` names it in the file and the copy.
  */
 export function vestingForecastCard({ securities, scope = 'company', months = FORECAST_MONTHS } = {}) {
-  const from = todayISO();
+  const from = store.today();
   const forecast = vestingForecast(securities, { from, months });
 
   if (!forecast.granted) {

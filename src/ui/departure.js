@@ -21,13 +21,13 @@ import {
   rsuOutstanding, rsuVested, rsuSettled, exerciseCutoff,
 } from '../lib/captable.js';
 import { shares as fmtShares, dateLong, countLabel } from '../lib/format.js';
-import { todayISO, addDaysISO } from '../lib/util.js';
+import { addDaysISO } from '../lib/util.js';
 
 /** The standard post-termination exercise window. */
 const PTE_DAYS = 90;
 
 export function openDepartureFlow(holder, { onDone = null } = {}) {
-  const today = todayISO();
+  const today = store.today();
 
   const state = {
     step: 'setup',
@@ -205,7 +205,7 @@ export function openDepartureFlow(holder, { onDone = null } = {}) {
           ? el('p.small.warn', { style: { margin: '2px 0' } },
             `Granted ${dateLong(r.granted)}, after this termination date. Move the date, or correct the grant first.`)
           : r.lapsed
-            ? el('p.small.warn', { style: { margin: '2px 0' } }, r.cutoff > todayISO()
+            ? el('p.small.warn', { style: { margin: '2px 0' } }, r.cutoff > store.today()
               /* A termination dated ahead with the window closing between now
                  and it: the lapse is still to come, and the needs-attention
                  list will not offer the options back until it has. */
@@ -377,7 +377,7 @@ export function openDepartureFlow(holder, { onDone = null } = {}) {
               : '-'),
             el('td.num', {}, r.vestedLeft > 0 && !r.lapsed ? fmtShares(r.vestedLeft) : '-'),
             el('td', {}, r.lapsed
-              ? el('span.small.muted', {}, `${r.cutoff > todayISO() ? 'Lapses' : 'Lapsed'} ${dateLong(r.cutoff)}`)
+              ? el('span.small.muted', {}, `${r.cutoff > store.today() ? 'Lapses' : 'Lapsed'} ${dateLong(r.cutoff)}`)
               : r.vestedLeft > 0
               ? (r.deadline
                 ? el('div', {},

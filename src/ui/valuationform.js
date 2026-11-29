@@ -15,10 +15,10 @@ import { splitsSincePhrase } from './split.js';
 import { store, isRefusal, VALUATIONS_MAX } from '../lib/store.js';
 import { unsplitFactor } from '../lib/captable.js';
 import { sharePrice, currencySymbol, dateLong } from '../lib/format.js';
-import { parseNum, todayISO } from '../lib/util.js';
+import { parseNum } from '../lib/util.js';
 
 export function openValuationForm({ onSaved = null } = {}) {
-  const dateInput = el('input.input', { type: 'date', value: todayISO(), 'aria-label': 'Valuation date' });
+  const dateInput = el('input.input', { type: 'date', value: store.today(), 'aria-label': 'Valuation date' });
   const priceInput = el('input.input', {
     type: 'text', inputmode: 'decimal', placeholder: '0.09', 'aria-label': 'Fair market value per share',
   });
@@ -38,7 +38,7 @@ export function openValuationForm({ onSaved = null } = {}) {
      focus. */
   const unitsHint = el('p.field-hint.warn', { role: 'status', style: { display: 'none', marginTop: '-4px' } });
   const syncUnits = () => {
-    const date = dateInput.value || todayISO();
+    const date = dateInput.value || store.today();
     const since = splitsSincePhrase(store.company, date);
     const price = parseNum(priceInput.value);
     let next = '';
@@ -75,7 +75,7 @@ export function openValuationForm({ onSaved = null } = {}) {
       saveBtn.disabled = true;
       try {
         await store.addValuation({
-          date: dateInput.value || todayISO(), fmvPerShare: price, note: noteInput.value,
+          date: dateInput.value || store.today(), fmvPerShare: price, note: noteInput.value,
         });
         store.logActivity(`409A recorded at ${sharePrice(price)} per share`, 'scale');
         toast('Valuation recorded');

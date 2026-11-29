@@ -19,17 +19,39 @@ function dataset(backup){
   const {exportedAt,auditArchive,...records}=backup;
   return JSON.stringify(stable(records));
 }
-window.prepareWebOSProject=async (doc,identity,attachments)=>{
-  if(doc){
-    if(doc.backup?.app!=='captable' || doc.backup.version!==1)throw Error('Invalid Cap Table backup.');
+const PORTFOLIO_FORMAT='captable-portfolio';
+
+function validateBackups(doc,companies){
+  if(doc.format!==PORTFOLIO_FORMAT){
+    if(companies.length!==1 || doc.backup?.app!=='captable' || doc.backup.version!==1)
+      throw Error('Invalid Cap Table backup.');
     Store.prepareImport(doc.backup);
+    if(dataset(companies[0].backup)!==dataset(doc.backup))
+      throw Error('Invalid Cap Table journal or ownership records.');
+    return;
   }
+  if(!Array.isArray(doc.companies) || doc.companies.length!==companies.length || doc.activeCompanyId!==store.activeCompanyId)
+    throw Error('Invalid Cap Table company portfolio.');
+  const incoming=new Map(doc.companies.map(entry=>[entry?.id,entry?.backup]));
+  for(const company of companies){
+    const backup=incoming.get(company.id);
+    if(backup?.app!=='captable' || backup.version!==1)
+      throw Error('Invalid Cap Table company backup.');
+    Store.prepareImport(backup);
+    if(dataset(company.backup)!==dataset(backup))
+      throw Error('Invalid Cap Table journal or ownership records.');
+  }
+}
+
+const portfolioRefs=companies=>companies.flatMap(company=>refs(company.backup,company.restorePoints));
+
+window.prepareWebOSProject=async (doc,identity,attachments)=>{
   initialize(identity,doc?doc.ledger:[]);
   await store.init();
   if(doc){
-    if(store.companies.length!==1 || dataset(store.exportAll())!==dataset(doc.backup))
-      throw Error('Invalid Cap Table journal or ownership records.');
-    replaceFiles(attachments.unpack(refs(doc.backup,store.restorePoints),doc.files));
+    const companies=await store.projectCompanies();
+    validateBackups(doc,companies);
+    replaceFiles(attachments.unpack(portfolioRefs(companies),doc.files));
   }
   return {
     activate(change){
@@ -38,10 +60,12 @@ window.prepareWebOSProject=async (doc,identity,attachments)=>{
       mountShell(document.querySelector('#app'));store.addEventListener('change',change);
     },
     snapshot(){
-      return store.exportProject(async (backup,restorePoints)=>{
+      return store.exportProject(async (companies,activeCompanyId)=>{
         const ledger=ledgerEntries();
-        const files=await attachments.pack(refs(backup,restorePoints),path=>documents().read(path));
-        return {backup:structuredClone(backup),ledger,files};
+        const files=await attachments.pack(portfolioRefs(companies),path=>documents().read(path));
+        if(companies.length===1)return {backup:structuredClone(companies[0].backup),ledger,files};
+        const backups=companies.map(({id,backup})=>({id,backup}));
+        return {format:PORTFOLIO_FORMAT,companies:structuredClone(backups),activeCompanyId,ledger,files};
       });
     }
   };

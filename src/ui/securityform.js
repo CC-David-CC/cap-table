@@ -23,7 +23,7 @@ import {
   plansOf, planAccepts, planRefusal, planBalances, planIsOpen, planCapacityError,
 } from '../lib/captable.js';
 import { planOptionLabel } from './planform.js';
-import { parseNum, todayISO, addMonthsISO } from '../lib/util.js';
+import { parseNum, addMonthsISO } from '../lib/util.js';
 import {
   shares as fmtShares, pct, sharePrice, moneyWhole, moneyUSD, dateLong, currencySymbol,
   amountValue, decimalValue, countLabel,
@@ -339,7 +339,7 @@ export function openSecurityForm({
 
   function vestingStartControl(controls) {
     controls.vestStart = el('input.input', {
-      type: 'date', value: existing?.vestingStart || controls.dateInput.value || todayISO(),
+      type: 'date', value: existing?.vestingStart || controls.dateInput.value || store.today(),
       'aria-label': 'Vesting start date',
     });
     /* New schedules follow the grant/issue date until the user specifies a
@@ -382,7 +382,7 @@ export function openSecurityForm({
        without typing the date over. */
     const anchor83b = existing?.date83b || '';
     controls.filed83bDate = el('input.input', {
-      type: 'date', value: existing?.filed83b || anchor83b || controls.dateInput.value || todayISO(),
+      type: 'date', value: existing?.filed83b || anchor83b || controls.dateInput.value || store.today(),
       'aria-label': '83(b) filing date',
     });
     let filedEdited = !!existing?.filed83b;
@@ -487,7 +487,7 @@ export function openSecurityForm({
        older backup left dateless - rather than today: opened and saved for a
        price correction, it was stamped with an invented issue date every
        chronology rule then measured against. Only a new record proposes today. */
-    const dateVal = existing ? existing.date || existing.grantDate || '' : todayISO();
+    const dateVal = existing ? existing.date || existing.grantDate || '' : store.today();
     const dateInput = el('input.input', { type: 'date', value: dateVal, 'aria-label': 'Date' });
     const controls = { dateInput };
     const sections = [];
@@ -533,7 +533,7 @@ export function openSecurityForm({
           const open = eligible(date).filter((p) => planIsOpen(p));
           return open.length ? [...open].sort((a, b) => (b.adopted || '').localeCompare(a.adopted || ''))[0].id : '';
         };
-        if (chosen === null) chosen = proposed(dateInput.value || todayISO());
+        if (chosen === null) chosen = proposed(dateInput.value || store.today());
         const planSelect = el('select.select', { 'aria-label': 'Equity plan' });
         const planHint = el('p.field-hint', {});
         const syncPlanHint = () => {
@@ -549,7 +549,7 @@ export function openSecurityForm({
             : '';
         };
         const fill = () => {
-          const date = dateInput.value || todayISO();
+          const date = dateInput.value || store.today();
           const list = eligible(date);
           if (chosen && !list.some((p) => p.id === chosen)) chosen = proposed(date);
           planSelect.replaceChildren(
@@ -757,7 +757,7 @@ export function openSecurityForm({
       let strikeEdited = !!existing;
       controls.strike.addEventListener('input', () => { strikeEdited = true; syncStrike(); });
       dateInput.addEventListener('change', () => {
-        fmv = currentFMV(store.company, dateInput.value || todayISO());
+        fmv = currentFMV(store.company, dateInput.value || store.today());
         /* Written out in full, the way the first render writes it: String()
            prints a price a forward split has taken under a millionth as
            "1e-7", which the form's own parser refuses on purpose - so moving
@@ -820,7 +820,7 @@ export function openSecurityForm({
         /* A departure recorded ahead of time (a notice period) is still to
            come, and the picker above already says "(departing)" for it -
            this hint and the refusal below said "departed" on the same sheet. */
-        controls.departVerb = departedOn > todayISO() ? 'departs' : 'departed';
+        controls.departVerb = departedOn > store.today() ? 'departs' : 'departed';
       }
       /* ISO guardrails, in the 409A warning's posture: informative, never
          blocking. Both rules are easy to trip without a tool watching -
@@ -842,7 +842,7 @@ export function openSecurityForm({
             stakeholderId: holderSelect.value,
             quantity: parseNum(controls.qty.value) ?? 0,
             strike: parseNum(controls.strike.value) ?? 0,
-            grantDate: dateInput.value || todayISO(),
+            grantDate: dateInput.value || store.today(),
             earlyExercise: controls.earlyEx.checked,
           };
           if (schedule === 'custom') {
@@ -1366,7 +1366,7 @@ export function openSecurityForm({
       }
 
       // A cleared date on a stored record keeps the date it had; a new record gets today.
-      const input = { kind: currentKind, date: dateInput.value || (existing ? existing.date || existing.grantDate || '' : todayISO()) };
+      const input = { kind: currentKind, date: dateInput.value || (existing ? existing.date || existing.grantDate || '' : store.today()) };
       if (currentKind === 'shares') {
         const award = existing && !existing.fromTransferId
           ? store.security(existing.fromOptionId || existing.fromRsuId) : null;
@@ -1495,7 +1495,7 @@ export function openSecurityForm({
               `${gone} already, so this grant can’t go below ${fmtShares(floor)}`);
           }
         }
-        const fit = planFitError('option', input.date || todayISO());
+        const fit = planFitError('option', input.date || store.today());
         if (fit) return invalid(fit[0], fit[1]);
         const poolError = poolBudgetError(qty);
         if (poolError) return invalid(controls.qty, poolError);
@@ -1508,7 +1508,7 @@ export function openSecurityForm({
            instead, an emptied box saved a grant dated 2024 with a grant date
            of today - the list went on showing 2024 while the schedule
            quietly restarted from the day of the edit. */
-        const grantDate = input.date || todayISO();
+        const grantDate = input.date || store.today();
         if (controls.expires.value && controls.expires.value <= grantDate) {
           return invalid(controls.expires, 'The expiration date must be after the grant date');
         }
@@ -1634,7 +1634,7 @@ export function openSecurityForm({
               `${gone} already, so this award can’t go below ${fmtShares(floor)}`);
           }
         }
-        const fit = planFitError('rsu', input.date || todayISO());
+        const fit = planFitError('rsu', input.date || store.today());
         if (fit) return invalid(fit[0], fit[1]);
         const poolError = poolBudgetError(qty);
         if (poolError) return invalid(controls.qty, poolError);
@@ -1642,7 +1642,7 @@ export function openSecurityForm({
         if (err) return invalid(err[0], err[1]);
         input.quantity = qty;
         // Off the record's own date, as the option branch reads its grant date.
-        const awardDate = input.date || todayISO();
+        const awardDate = input.date || store.today();
         const settledBefore = awardDrawnBefore(awardDate);
         if (settledBefore) {
           return invalid(dateInput, `${settledBefore.label} was settled out of this award on `

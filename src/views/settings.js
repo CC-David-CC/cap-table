@@ -6,6 +6,7 @@ import { toast } from '../ui/toast.js';
 import { openCsvImport } from '../ui/csvimport.js';
 import { openAttachmentsModal, attachmentChoiceDialog } from '../ui/attachments.js';
 import { openValuationForm } from '../ui/valuationform.js';
+import { openCompanyPortfolio } from '../ui/companyportfolio.js';
 import { applyTheme, currentTheme } from '../ui/theme.js';
 import { store, CompanyChangedError, isRefusal } from '../lib/store.js';
 
@@ -18,7 +19,7 @@ import { fmvStatus, sharesOutstanding, fullyDiluted } from '../lib/captable.js';
 import {
   sharePrice, dateLong, CURRENCIES, currencyLabel, shares, timeAgo,
 } from '../lib/format.js';
-import { downloadFile, todayISO } from '../lib/util.js';
+import { downloadFile } from '../lib/util.js';
 
 /** "3 splits, latest 2-for-1 Jun 1, 2026", or nothing when there are none. */
 function splitSummary(splits) {
@@ -72,7 +73,7 @@ export function settingsView() {
           label.textContent = loaded ? ` Preparing ${loaded} of ${total}` : ` Reading ${read} of ${total}`;
         },
       });
-      downloadFile(`captable-export-${todayISO()}.json`, JSON.stringify(backup, null, 2), 'application/json');
+      downloadFile(`captable-export-${store.today()}.json`, JSON.stringify(backup, null, 2), 'application/json');
       toast('Export downloaded');
     } catch (err) {
       console.error(err);
@@ -221,11 +222,16 @@ export function settingsView() {
     const typeInput = el('input.input', { type: 'text', value: c.entityType, maxlength: 40, 'aria-label': 'Entity type' });
     const jurInput = el('input.input', { type: 'text', value: c.jurisdiction, maxlength: 60, 'aria-label': 'Jurisdiction' });
     const dateInput = el('input.input', { type: 'date', value: c.incorporated, 'aria-label': 'Incorporation date' });
+    const timeZones = new Set(['UTC', ...Intl.supportedValuesOf('timeZone')]);
+    if (c.timeZone) timeZones.add(c.timeZone);
+    const zoneSelect = el('select.select', { 'aria-label': 'Company time zone' },
+      el('option', { value: '', selected: !c.timeZone }, 'Use this browser’s time zone'),
+      [...timeZones].map(zone => el('option', { value: zone, selected: c.timeZone === zone }, zone.replaceAll('_', ' '))));
     /* The currency every figure in the app is read back in. A company keeps
        one: nothing here converts between currencies, and figures already
        recorded are not restated when the code changes - they were always
        entered in the company's own money. */
-    const currencySelect = el('select.select', { 'aria-label': 'Currency' },
+    const currencySelect = el('select.select', { 'aria-label': 'Currency', disabled: store.currencyLocked },
       CURRENCIES.map((cur) => el('option', {
         value: cur.code, selected: cur.code === c.currency,
       }, `${cur.code} · ${cur.label}`)),
@@ -252,6 +258,7 @@ export function settingsView() {
             entityType: typeInput.value,
             jurisdiction: jurInput.value,
             currency: currencySelect.value,
+            timeZone: zoneSelect.value,
             incorporated: dateInput.value,
           }, { companyId: openedFor });
           toast('Company profile saved');
@@ -259,8 +266,8 @@ export function settingsView() {
         } catch (err) {
           console.error(err);
           const moved = err instanceof CompanyChangedError;
-          toast(moved ? err.message : 'Couldn’t save. Check your connection',
-            { icon: moved ? 'alert' : 'wifiOff' });
+          toast(moved || isRefusal(err) ? err.message : 'Couldn’t save. Check your connection',
+            { icon: moved || isRefusal(err) ? 'alert' : 'wifiOff' });
           if (moved) modal.close();
           else saveBtn.disabled = false;
         }
@@ -273,9 +280,10 @@ export function settingsView() {
       el('div.form-grid', {},
         field('Incorporation date', dateInput),
         field('Currency', el('div.select-wrap', {}, currencySelect))),
-      el('p.field-hint', { style: { marginBottom: '12px' } },
-        'Every amount - prices, caps, valuations, proceeds - is read back in this currency. '
-        + 'Figures already recorded are never converted.'),
+      field('Company time zone', el('div.select-wrap', {}, zoneSelect)),
+      el('p.field-hint', { style: { marginBottom: '12px' } }, store.currencyLocked
+        ? 'This company’s currency is fixed because equity or financial data is recorded.'
+        : 'Choose the currency for prices, valuations, and proceeds before recording equity.'),
       saveBtn);
     const modal = openModal({ title: 'Company profile', content: form });
   }
@@ -283,7 +291,7 @@ export function settingsView() {
   /* 409A history: the numbers a valuation provider hands you, recorded so
      option strikes have something to be checked against. */
   function valuationsCard() {
-    const today = todayISO();
+    const today = store.today();
     const { current, months, stale, roundSince } = fmvStatus(store.db, today);
     const list = store.company.valuations || [];
 
@@ -415,6 +423,7 @@ export function settingsView() {
             ? [
               store.company.entityType,
               store.company.jurisdiction,
+              store.company.timeZone,
               `${store.company.currency} (${currencyLabel(store.company.currency)})`,
               /* The count and the latest only: listed one by one, forty
                  splits made this line thirty rows tall on a phone. The share
@@ -422,7 +431,9 @@ export function settingsView() {
               splitSummary(store.company.splits || []),
             ].filter(Boolean).join(' · ')
             : 'Set the name, entity type, currency, and incorporation date',
-          el('button.btn.btn-ghost', { onclick: editCompany }, store.company.name ? 'Edit' : 'Set up'))
+          el('button.btn.btn-ghost', { onclick: editCompany }, store.company.name ? 'Edit' : 'Set up')),
+        row('Companies in this project', String(store.companies.length),
+          el('button.btn.btn-ghost', { onclick: openCompanyPortfolio }, 'Companies'))
       )),
 
     el('div.settings-section', {},

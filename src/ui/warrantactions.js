@@ -7,11 +7,11 @@ import { openSecurityForm } from './securityform.js';
 import { store, isRefusal } from '../lib/store.js';
 import { warrantExercised, warrantRemaining } from '../lib/captable.js';
 import { shares, money, amountValue, countLabel } from '../lib/format.js';
-import { parseNum, todayISO } from '../lib/util.js';
+import { parseNum } from '../lib/util.js';
 
 export function openWarrantActions(warrant) {
   if (!warrant) return;
-  const today = todayISO();
+  const today = store.today();
   const available = Math.max(0, warrant.quantity - (warrant.cancelled || 0)
     - warrantExercised(warrant, store.securities));
   const expired = !!warrant.expires && warrant.expires < today;

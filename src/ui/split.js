@@ -15,7 +15,7 @@ import {
   sharesOutstanding, fullyDiluted, currentFMV, securityDate, plansOf, planReserve, scalePlanReserve, issuedInClass,
 } from '../lib/captable.js';
 import { shares as fmtShares, sharePrice, dateLong } from '../lib/format.js';
-import { parseNum, todayISO } from '../lib/util.js';
+import { parseNum } from '../lib/util.js';
 
 /**
  * The splits recorded after `date`, as the phrase a sentence about units
@@ -34,7 +34,7 @@ export function splitsSincePhrase(company, date) {
 }
 
 export function openSplitForm({ onDone = null } = {}) {
-  const today = todayISO();
+  const today = store.today();
 
   const numInputEl = el('input.input', {
     type: 'text', inputmode: 'numeric', value: '10', 'aria-label': 'New shares',

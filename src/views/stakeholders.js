@@ -8,7 +8,6 @@ import { attachmentChoiceDialog } from '../ui/attachments.js';
 import { store, isRefusal } from '../lib/store.js';
 import { stakeholderKindInfo, ownershipByStakeholder, unvestedTotal, dbAsOf } from '../lib/captable.js';
 import { shares, pct } from '../lib/format.js';
-import { todayISO } from '../lib/util.js';
 import { stakeholderView, stakeholderIdFromHash } from './stakeholder.js';
 
 /** The stakeholders route covers both the list and one holder's detail. */
@@ -19,7 +18,7 @@ export function stakeholdersView({ navigate }) {
   const listWrap = el('div');
 
   function render() {
-    const today = todayISO();
+    const today = store.today();
     const db = dbAsOf(store.db, today);
     listWrap.replaceChildren();
 

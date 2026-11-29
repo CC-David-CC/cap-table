@@ -22,7 +22,7 @@ import {
   PLAN_AWARD_TYPES, RECYCLING_EVENTS, RECYCLING_RULES, recyclingRule, PLAN_NAME_MAX, PLAN_REASON_MAX,
 } from '../lib/captable.js';
 import { shares, sharesLabel, countLabel, dateLong, amountValue, currencyCode } from '../lib/format.js';
-import { parseNum, todayISO, toCSV, downloadFile } from '../lib/util.js';
+import { parseNum, toCSV, downloadFile } from '../lib/util.js';
 
 /** "2024 Equity Incentive Plan (retired)": a plan's name as a picker option. */
 export function planOptionLabel(plan) {
@@ -79,7 +79,7 @@ const saveFailed = (err) => {
  * reserve sheet, so the history stays a history.
  */
 export function openPlanForm(existing = null) {
-  const today = todayISO();
+  const today = store.today();
   const plans = plansOf(store.company);
   const nameInput = el('input.input', {
     type: 'text', value: existing?.name || '', maxlength: PLAN_NAME_MAX, required: true,
@@ -214,7 +214,7 @@ export function openPlanForm(existing = null) {
  * took effect, so earlier snapshots keep the reserve they had.
  */
 export function openReserveForm(plan) {
-  const today = todayISO();
+  const today = store.today();
   const balance = planBalances(store.db).plans.find((r) => r.planId === plan.id);
   const floor = balance ? Math.max(0, balance.reserve - balance.available) : 0;
   const input = el('input.input', {
@@ -268,7 +268,7 @@ export function openReserveForm(plan) {
  * record the same movement under one id.
  */
 export function openTransferReserveForm({ from = null } = {}) {
-  const today = todayISO();
+  const today = store.today();
   const plans = plansOf(store.company);
   const balances = planBalances(store.db);
   const available = (id) => balances.plans.find((r) => r.planId === id)?.available ?? 0;
@@ -339,7 +339,7 @@ export function openTransferReserveForm({ from = null } = {}) {
  * rules that returned shares to it pointed there too.
  */
 export function openRetirePlanForm(plan) {
-  const today = todayISO();
+  const today = store.today();
   const plans = plansOf(store.company);
   const last = planLastActivity(store.db, plan.id);
   const balance = planBalances(store.db).plans.find((r) => r.planId === plan.id);
@@ -464,7 +464,7 @@ export function openPlanLedger(plan) {
     type: 'button', html: icon('file-down', 14, 2),
     onclick: () => {
       const out = [
-        [`${store.company.name || 'Company'} - ${plan.name} reserve movements as of ${todayISO()} - share counts in today's units - amounts in ${currencyCode()}`],
+        [`${store.company.name || 'Company'} - ${plan.name} reserve movements as of ${store.today()} - share counts in today's units - amounts in ${currencyCode()}`],
         [],
         ['Date', 'Movement', 'Detail', 'Kind', 'Authorized change', 'Committed change', 'Authorized after', 'Committed after', 'Available after'],
         ...ledger.rows.map((r) => [r.date, r.label, r.detail, LEDGER_KIND[r.kind] || r.kind, r.authorized, r.committed,
@@ -472,7 +472,7 @@ export function openPlanLedger(plan) {
         [],
         ['Closing', '', '', '', '', '', ledger.closing.authorized, ledger.closing.committed, ledger.closing.available],
       ];
-      downloadFile(`plan-${plan.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'plan'}-${todayISO()}.csv`, toCSV(out), 'text/csv');
+      downloadFile(`plan-${plan.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'plan'}-${store.today()}.csv`, toCSV(out), 'text/csv');
       toast('Movements exported');
     },
   }, ' Export CSV');
