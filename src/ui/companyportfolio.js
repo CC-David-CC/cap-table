@@ -42,7 +42,7 @@ export async function openCompanyPortfolio() {
       }
     }
     const name = el('input.input', { required: true, maxlength: 120, 'aria-label': 'New company name' });
-    const add = el('form', { onsubmit: event => {
+    const add = el('form.company-add', { onsubmit: event => {
       event.preventDefault();
       if (!name.value.trim()) {
         flagInvalid(name);
@@ -51,13 +51,14 @@ export async function openCompanyPortfolio() {
     } }, field('New company name', name), el('button.btn.btn-primary', { type: 'submit' }, 'Add company'));
     content.replaceChildren(
       el('p.field-hint', {}, 'Each company has its own securities, currency, and local calendar.'),
-      el('div.table-wrap', {}, el('table.table', { 'aria-label': 'Company ownership summary' },
-        el('thead', {}, el('tr', {}, columns.map(title => el('th', { scope: 'col' }, title)), el('th', { scope: 'col' }, 'Workspace'))),
+      el('div.table-wrap', { tabindex: 0, role: 'region', 'aria-label': 'Company ownership totals' },
+        el('table.data.company-ownership', { 'aria-label': 'Company ownership summary' },
+          el('thead', {}, el('tr', {}, columns.map(title => el('th', { scope: 'col' }, title)), el('th', { scope: 'col' }, 'Workspace'))),
         el('tbody', {}, rows.map(row => el('tr', {},
           el('th', { scope: 'row' }, row.name),
           values(row).slice(1).map(value => el('td', {}, typeof value === 'number' ? shares(value) : value)),
           el('td', {}, row.id === store.activeCompanyId ? 'Open'
-            : el('button.btn.btn-ghost', { type: 'button', onclick: () => open(row.id) }, `Open ${row.name}`))))))),
+            : el('button.btn.btn-ghost', { type: 'button', 'aria-label': `Open ${row.name}`, onclick: () => open(row.id) }, 'Open'))))))),
       status, add,
       el('button.btn.btn-ghost', { type: 'button', onclick: () => downloadFile(
         'cap-table-companies.csv', toCSV([columns, ...rows.map(values)]), 'text/csv;charset=utf-8') }, 'Export company summary'));

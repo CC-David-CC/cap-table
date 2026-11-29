@@ -1003,3 +1003,21 @@ table.data .col-class {
   font-size: 12px;
   margin: 6px 0 0;
 }
+
+.company-ownership td:nth-child(n + 3),
+.company-ownership th:nth-child(4) {
+  white-space: nowrap;
+}
+
+.company-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.company-add .field {
+  flex: 1 1 220px;
+  margin: 0;
+}

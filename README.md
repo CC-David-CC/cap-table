@@ -2,7 +2,7 @@
 
 Open **Office → Cap Table** to record shareholders, share issues, options, funding rounds, and ownership changes. Review capitalization, dilution, and history in the browser.
 
-Save an editable `.captable` project with its journal and attachments in **My files**. Open another project through Files to work on a different company. Anon projects are temporary within the guest session.
+Save an editable `.captable` project with its journals and attachments in **My files**. Open **Settings → Companies** to add or switch issuers, review ownership by company, or download the company summary as CSV. Each issuer has its own currency and local calendar. Anon projects are temporary within the guest session.
 
 With Node 24.22.3, run `npm ci`, `npm test -- --maxWorkers=2`, and `npm run build`. The JavaScript editor mounts in the WebOS Desktop document host. [Integration and physical phone replay](WEBOS.md)
 
