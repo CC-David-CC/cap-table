@@ -18,11 +18,12 @@ const projectFiles={
 export const records=()=>projectRecords;
 export const documents=()=>projectFiles;
 export const user=()=>Promise.resolve(owner);
-export function initialize(identity,ledger,blobs){
+export function initialize(identity,ledger,blobs=new Map()){
   if(!Array.isArray(ledger) || ledger.some(pair=>!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=='string'||!pair[0].startsWith('captable:')))
     throw Error('Invalid Cap Table journal.');
   entries.clear();
   for(const [key,value] of ledger){if(entries.has(key))throw Error('Duplicate journal entry.');entries.set(key,value);}
   files=blobs;owner={username:identity.displayName,uuid:identity.owner};
 }
+export function replaceFiles(blobs){files=blobs;}
 export const ledgerEntries=()=>structuredClone([...entries]);

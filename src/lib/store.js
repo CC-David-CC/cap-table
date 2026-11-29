@@ -7141,6 +7141,14 @@ export class Store extends EventTarget {
     return { ...data, auditArchive: await this.exportAudit({ onProgress }) };
   }
 
+  /** Save the local project's records, journal and files at one write boundary. */
+  exportProject(capture) {
+    return this.#enqueue(async () => {
+      const backup = { ...this.exportAll(), auditArchive: await this.exportAudit() };
+      return capture(backup, this.restorePoints);
+    });
+  }
+
   exportAll() {
     return {
       app: 'captable',
