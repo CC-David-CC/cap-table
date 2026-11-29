@@ -1,5 +1,4 @@
 // Each WebOS document gets a separate frame and a fresh journal in memory.
-export const hosted=import.meta.env?.MODE === 'production';
 const entries=new Map();
 let files=new Map(), owner;
 const projectRecords={
@@ -16,12 +15,13 @@ const projectFiles={
   async read(path){if(!files.has(path))throw Error('Missing document.');return files.get(path);},
   async delete(path){files.delete(path);},
 };
-export const records=()=>hosted?projectRecords:globalThis.puter.kv;
-export const documents=()=>hosted?projectFiles:globalThis.puter.fs;
-export const user=()=>hosted?Promise.resolve(owner):globalThis.puter.auth.getUser();
+export const records=()=>projectRecords;
+export const documents=()=>projectFiles;
+export const user=()=>Promise.resolve(owner);
 export function initialize(identity,ledger,blobs){
   if(!Array.isArray(ledger) || ledger.some(pair=>!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=='string'||!pair[0].startsWith('captable:')))
     throw Error('Invalid Cap Table journal.');
+  entries.clear();
   for(const [key,value] of ledger){if(entries.has(key))throw Error('Duplicate journal entry.');entries.set(key,value);}
   files=blobs;owner={username:identity.displayName,uuid:identity.owner};
 }

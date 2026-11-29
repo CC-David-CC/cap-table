@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { openSplitForm } from '../src/ui/split.js';
 import { store } from '../src/lib/store.js';
-import { puterBackend } from './helpers/puter-kv.js';
+import { projectBackend } from './helpers/project-kv.js';
 
 let dom;
 beforeEach(async () => {
@@ -10,7 +10,7 @@ beforeEach(async () => {
   for (const name of ['window', 'document', 'location', 'Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'requestAnimationFrame']) {
     vi.stubGlobal(name, dom.window[name]);
   }
-  puterBackend().install();
+  projectBackend().install();
   await store.init();
   const cls = await store.addClass({ name: 'Common Stock', kind: 'common', authorized: 100, pricePerShare: 0.01 });
   const holder = await store.addStakeholder({ name: 'Founder', kind: 'founder' });

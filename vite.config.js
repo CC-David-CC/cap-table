@@ -8,5 +8,5 @@ export default defineConfig({
       this.emitFile({type:'asset',fileName:path,source:readFileSync('public/'+path)});
   }}],
   build:{target:'es2022',cssTarget:'safari15',rollupOptions:{input:['index.html','native.html']}},
-  test:{environment:'node',include:['tests/**/*.test.js']},
+  test:{environment:'node',setupFiles:['tests/setup-project-storage.js'],include:['tests/**/*.test.js']},
 });

@@ -1,6 +1,6 @@
-import {records} from '../lib/project-storage.js';
+import {records} from './project-storage.js';
 /**
- * Conditional writes over Puter's atomic list append. KV has no native CAS.
+ * Conditional writes over the project journal's atomic list append. KV has no native CAS.
  *
  * Each revision has an immutable value and a list of proposed successors.
  * The FIRST appended successor wins. Its value is uploaded before the append,
@@ -11,10 +11,8 @@ import {records} from '../lib/project-storage.js';
  *
  * Legacy values use the fixed "initial" revision until their first write.
  * Successor links stay permanently; superseded payloads can be removed.
- * Sources: https://docs.puter.com/KV/add/ and Puter's SystemKVStore.add,
- * which uses a single DynamoDB list_append update and returns the new list.
  *
- * A read costs one round trip per hop: the shortcut, then each revision's
+ * A read looks up each hop: the shortcut, then each revision's
  * successor link and payload fetched together. This context also remembers
  * the head it last saw at every key and starts the next read there, which
  * makes the common read - the save that follows a load, or the next save -
@@ -133,7 +131,7 @@ export async function readKV(key) {
  */
 export async function compareAndSetKV(key, expected, raw, { revision = crypto.randomUUID() } = {}) {
   if (typeof records().add !== 'function') {
-    throw Object.assign(new Error('This Puter SDK does not support safe concurrent saves. Reload to update it.'), { refused: true });
+    throw Object.assign(new Error('The project journal does not support safe concurrent saves.'), { refused: true });
   }
   if (!revisionId(revision)) throw new TypeError('Invalid publication revision');
   const deleted = absent(raw);
@@ -159,7 +157,7 @@ export async function compareAndSetKV(key, expected, raw, { revision = crypto.ra
      is the same missing capability as no append at all - said as such,
      rather than as a read failure the forms report as a connection problem. */
   if (!Array.isArray(candidates)) {
-    throw Object.assign(new Error('This Puter SDK does not support safe concurrent saves. Reload to update it.'), { refused: true });
+    throw Object.assign(new Error('The project journal does not support safe concurrent saves.'), { refused: true });
   }
   if (!candidates.length) throw new KVReadError(key);
   const winner = pointer(candidates[0], key);

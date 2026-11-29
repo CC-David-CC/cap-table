@@ -1,5 +1,5 @@
 /** An atomic KV backend; separate SDK clients can share this one backend. */
-export function puterBackend() {
+export function projectBackend() {
   const values = new Map();
   const calls = [];
   const clone = (value) => structuredClone(value);
@@ -30,8 +30,8 @@ export function puterBackend() {
     },
   });
   const install = () => {
-    globalThis.puter = { kv: client(), auth: { getUser: async () => ({ uuid: 'test', username: 'test' }) } };
-    return globalThis.puter.kv;
+    globalThis.testProjectStorage = { kv: client(), auth: { getUser: async () => ({ uuid: 'test', username: 'test' }) } };
+    return globalThis.testProjectStorage.kv;
   };
   return { values, calls, client, install };
 }

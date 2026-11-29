@@ -1,5 +1,6 @@
 import { parentPort } from 'node:worker_threads';
 import { Store } from '../../src/lib/store.js';
+import { initialize, records } from '../../src/lib/project-storage.js';
 
 let sequence = 0;
 const pending = new Map();
@@ -8,10 +9,10 @@ const call = (method, args) => new Promise((resolve, reject) => {
   pending.set(request, { resolve, reject });
   parentPort.postMessage({ type: 'kv', request, method, args });
 });
-globalThis.puter = {
-  kv: Object.fromEntries(['get', 'set', 'add', 'del'].map((method) => [method, (...args) => call(method, args)])),
-  auth: { getUser: async () => ({ uuid: 'test', username: 'test' }) },
-};
+initialize({ owner: 'test', displayName: 'test' }, [], new Map());
+Object.assign(records(), Object.fromEntries(
+  ['get', 'set', 'add', 'del'].map((method) => [method, (...args) => call(method, args)]),
+));
 const store = new Store();
 parentPort.on('message', async (message) => {
   if (message.type === 'reply') {

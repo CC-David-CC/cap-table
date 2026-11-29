@@ -4,7 +4,7 @@ import { openTransferForm } from '../src/ui/transfer.js';
 import { openExerciseForm, openCertifyForm } from '../src/ui/grantactions.js';
 import { openStakeholderForm } from '../src/ui/stakeholderform.js';
 import { store } from '../src/lib/store.js';
-import { puterBackend } from './helpers/puter-kv.js';
+import { projectBackend } from './helpers/project-kv.js';
 
 let dom;
 let holder;
@@ -14,7 +14,7 @@ beforeEach(async () => {
   for (const name of ['window', 'document', 'location', 'Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'requestAnimationFrame']) {
     vi.stubGlobal(name, dom.window[name]);
   }
-  puterBackend().install();
+  projectBackend().install();
   await store.init();
   cls = await store.addClass({ name: 'Common', kind: 'common' });
   holder = await store.addStakeholder({ name: 'Nova', kind: 'employee' });

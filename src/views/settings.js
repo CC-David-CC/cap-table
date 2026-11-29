@@ -3,26 +3,22 @@ import { icon } from '../ui/icons.js';
 import { viewHead, field, flagInvalid, segmented } from '../ui/bits.js';
 import { confirmDialog, openModal } from '../ui/modal.js';
 import { toast } from '../ui/toast.js';
-import { openOnboarding } from '../ui/onboarding.js';
 import { openCsvImport } from '../ui/csvimport.js';
-import { openNewCompanyForm } from '../ui/companyform.js';
 import { openAttachmentsModal, attachmentChoiceDialog } from '../ui/attachments.js';
 import { openValuationForm } from '../ui/valuationform.js';
 import { applyTheme, currentTheme } from '../ui/theme.js';
-import { store, Store, CompanyChangedError, isRefusal } from '../lib/store.js';
+import { store, CompanyChangedError, isRefusal } from '../lib/store.js';
 
 /* A restore point's label starts a sentence ("Before Ada Chen departed"), and
    these buttons quote it mid-sentence. Only its first letter comes down: the
    whole label lowercased read holder names and certificate labels as common
    words, and a screen reader stopped spelling "CS-3". */
 const lowerFirst = (s) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : s);
-import { isPuterApp } from '../lib/env.js';
 import { fmvStatus, sharesOutstanding, fullyDiluted } from '../lib/captable.js';
 import {
   sharePrice, dateLong, CURRENCIES, currencyLabel, shares, timeAgo,
 } from '../lib/format.js';
 import { downloadFile, todayISO } from '../lib/util.js';
-import { pickBackupFile } from '../ui/backupfile.js';
 
 /** "3 splits, latest 2-for-1 Jun 1, 2026", or nothing when there are none. */
 function splitSummary(splits) {
@@ -88,105 +84,6 @@ export function settingsView() {
     }
   }
 
-  function importJSON() {
-    pickBackupFile(chooseImportTarget);
-  }
-
-  /**
-   * Where the file lands: over the current company, or into a brand-new
-   * slot - never "the world", which is exactly one company now.
-   */
-  function chooseImportTarget(data) {
-    const current = store.company.name || store.activeCompany?.label || 'the current company';
-    let target = 'current';
-    const seg = segmented([
-      /* Not the company's name: in half of a phone-width sheet the name
-         ellipsized to "Replace Acme Robo…", and the sentence above already
-         says which company this is. */
-      { value: 'current', label: 'Replace this company' },
-      { value: 'new', label: 'A new company' },
-    ], {
-      label: 'Import into', value: target, wide: true,
-      onSelect: (value) => { target = value; },
-    });
-
-    const targetField = field('Import into', seg);
-    /* The slot is created and switched to before the file lands in it, so a
-       retry after a failed import has to fill that slot rather than mint a
-       second empty company - and the choice above is settled by then, since
-       the new slot is now the current one either way. */
-    let createdCompany = false;
-    const createdNote = el('p.field-hint', { hidden: true },
-      'The new company is ready but still empty. Retry to import the file into it.');
-
-    const goBtn = el('button.btn.btn-primary.btn-block', { style: { padding: '12px' } }, 'Import');
-    goBtn.addEventListener('click', async () => {
-      goBtn.disabled = true;
-      try {
-        if (target === 'new' && !createdCompany) {
-          /* The file is judged before a company is made for it. Created
-             first, a file the import then refused - a security naming a
-             holder it did not carry, more records than a company keeps -
-             left an empty company behind, switched to, under the note
-             below saying to retry the same file into it. */
-          Store.prepareImport(data);
-          const proposed = data?.company?.name;
-          await store.createCompany(String(typeof proposed === 'string' ? proposed : '').slice(0, 120));
-          createdCompany = true;
-          targetField.hidden = true;
-          createdNote.hidden = false;
-          /* Built for the company that was current when the dialog opened;
-             the store has switched to the new, empty one by now, which no
-             import replaces and no restore point is taken for. */
-          intro.textContent = 'The file goes into the new company, which is the current one now. Nothing is replaced.';
-        }
-        await store.importAll(data, {
-          label: 'Before importing a backup',
-          operation: 'importBackup',
-          source: 'backup',
-          settings: { onboarded: true, sampleData: false },
-        });
-        // What actually landed, so a file that parsed but held nothing usable
-        // doesn't read as a success.
-        const holders = store.stakeholders.length;
-        const secs = store.securities.length;
-        toast(`Import complete · ${holders} stakeholder${holders === 1 ? '' : 's'}, `
-          + `${secs} securit${secs === 1 ? 'y' : 'ies'}`);
-        modal.close();
-      } catch (err) {
-        console.error(err);
-        toast(isRefusal(err) ? err.message : 'Couldn’t import. Check your connection',
-          { icon: isRefusal(err) ? 'alert' : 'wifiOff' });
-        goBtn.disabled = false;
-      }
-    });
-
-    const intro = el('p.confirm-message', {},
-      /* Said of the company being replaced, not of the current one: with
-         the file going into a new company nothing here is replaced, and
-         the promised restore point of the current company is never taken. */
-      `Importing replaces one company’s data with the file’s contents. This company is ${current}${/[.!?]$/.test(current) ? '' : '.'}`
-      /* Promised only when one will be taken: the store snapshots nothing
-         for a company that holds nothing, as the CSV wizard already says. */
-      + (store.hasData
-        ? ' Replacing it takes a restore point first, so that can be undone from Settings.'
-        : ''));
-    const modal = openModal({
-      title: 'Import backup',
-      content: el('div', {},
-        intro,
-        targetField,
-        createdNote,
-        goBtn),
-    });
-  }
-
-  /**
-   * Restore points: the snapshots the store takes before an operation that
-   * rewrites the whole dataset. Each row carries the figures that let the
-   * user recognize which moment it is - the label and the timestamp alone
-   * describe two snapshots taken minutes apart equally well.
-   */
   function openRestorePoints() {
     const list = el('div');
 
@@ -289,37 +186,15 @@ export function settingsView() {
       content: el('div', {},
         el('p.confirm-message', {},
           `Cap Table keeps the last few snapshots of this company, taken automatically `
-          + 'before an operation that rewrites everything at once. They live in your '
-          + 'own Puter cloud beside the data, and they are not part of an export.'),
+          + 'before an operation that rewrites everything at once. Save the editable project to keep them. JSON exports omit restore points.'),
         list),
     });
-  }
-
-  async function removeCompany(c) {
-    const active = c.id === store.activeCompanyId;
-    const ok = await confirmDialog({
-      title: `Delete ${c.label || 'this company'}?`,
-      /* Which one, when two share a name: the creation time tells them apart,
-         and when both were created in the same minute, whether it is the one
-         on screen does. */
-      message: `${active ? 'This is the company you are in now, created' : 'Created'} ${timeAgo(c.createdAt)}. Its cap table, permanent audit history, and attached files are permanently removed from your Puter cloud. Export its data and History JSON first if you need to retain them.`,
-      confirmLabel: 'Delete company',
-    });
-    if (!ok) return;
-    try {
-      await store.deleteCompany(c.id);
-      toast('Company deleted', { icon: 'trash' });
-    } catch (err) {
-      console.error(err);
-      toast(isRefusal(err) ? err.message : 'Couldn’t delete. Check your connection',
-        { icon: isRefusal(err) ? 'alert' : 'wifiOff' });
-    }
   }
 
   async function wipeAll() {
     const ok = await confirmDialog({
       title: 'Delete everything here?',
-      message: 'This company’s profile, stakeholders, securities, and scenarios are removed from your Puter cloud. A restore point is taken first, so this can be undone from Settings. Permanent audit history is retained and records this deletion. Other companies are untouched.',
+      message: 'This company’s profile, stakeholders, securities, and scenarios are removed from this cap table. A restore point is taken first, so this can be undone from Settings. Permanent audit history is retained and records this deletion. Other companies are untouched.',
       confirmLabel: 'Delete everything',
     });
     if (!ok) return;
@@ -331,11 +206,7 @@ export function settingsView() {
       return;
     }
     toast('All data deleted', { icon: 'trash' });
-    // A wipe resets the first-run flag, and onboarding is only checked at boot -
-    // so without this the guided setup ambushes the user on their next visit
-    // instead of picking up where the deletion left them. Same follow-on the
-    // sample-data banner's "Start fresh" already does.
-    if (!import.meta.env.PROD) openOnboarding();
+
   }
 
   /* Company profile modal */
@@ -509,7 +380,7 @@ export function settingsView() {
         title: `Delete the ${dateLong(v.date)} valuation?`,
         count: n,
         message: `Option strikes are no longer checked against it, and deleting it can’t be undone. `
-          + `${n === 1 ? 'Its 409A report sits' : `${n} files sit`} behind it in your Puter cloud.`,
+          + `${n === 1 ? 'Its 409A report sits' : `${n} files sit`} behind it in this project.`,
       });
       if (!choice) return;
       deleteFiles = choice === 'delete';
@@ -531,7 +402,7 @@ export function settingsView() {
     }
   }
 
-  const username = store.user?.username || 'Puter user';
+  const username = store.user?.username || 'WebOS user';
 
   const root = el('div', {},
     viewHead('Settings', 'Company, appearance, and your data'),
@@ -554,43 +425,6 @@ export function settingsView() {
           el('button.btn.btn-ghost', { onclick: editCompany }, store.company.name ? 'Edit' : 'Set up'))
       )),
 
-    import.meta.env.PROD ? null : el('div.settings-section', {},
-      el('h2', {}, 'Companies'),
-      el('div.settings-card', {},
-        /* Every row says when its company was created. Two companies can
-           carry one name - a backup imported as a new company arrives under
-           the name of the one it copies - and the rows, their buttons' names
-           and the delete confirm read identically, so the wrong one could be
-           deleted for good with nothing to tell them apart. */
-        ...store.companies.map((c) => row(
-          c.label || 'Untitled company',
-          [
-            c.id === store.activeCompanyId ? 'Active' : null,
-            `created ${timeAgo(c.createdAt)}`,
-            c.id === store.activeCompanyId ? 'rename it by editing the company profile above' : null,
-          ].filter(Boolean).join(' · '),
-          el('div.row', {},
-            c.id !== store.activeCompanyId ? el('button.btn.btn-ghost', {
-              'aria-label': `Switch to ${c.label || 'the untitled company'}, created ${timeAgo(c.createdAt)}`,
-              onclick: async () => {
-                try {
-                  await store.switchCompany(c.id);
-                  toast(`Switched to ${c.label || 'the other company'}`);
-                } catch (err) {
-                  console.error(err);
-                  toast(isRefusal(err) ? err.message : 'Couldn’t switch. Check your connection',
-                    { icon: isRefusal(err) ? 'alert' : 'wifiOff' });
-                }
-              },
-            }, 'Switch') : null,
-            store.companies.length > 1 ? el('button.icon-btn', {
-              html: icon('trash', 16, 2),
-              'aria-label': `Delete ${c.label || 'this company'}, ${c.id === store.activeCompanyId ? 'the company you are in now, ' : ''}created ${timeAgo(c.createdAt)}`,
-              onclick: () => removeCompany(c),
-            }) : null))),
-        row('New company', 'A separate cap table under this account',
-          el('button.btn.btn-ghost', { html: icon('plus', 15, 2.2), onclick: () => openNewCompanyForm() }, ' Create')))),
-
     el('div.settings-section', {},
       el('h2', {}, 'Fair market value (409A)'),
       valuationsCard()),
@@ -605,8 +439,6 @@ export function settingsView() {
       el('div.settings-card', {},
         row('Export', 'Download this company as JSON, with its history',
           el('button.btn.btn-ghost', { html: icon('download', 15, 2), onclick: exportJSON }, el('span', {}, ' Export'))),
-        import.meta.env.PROD ? null : row('Import', 'Restore a previous export, here or into a new company',
-          el('button.btn.btn-ghost', { html: icon('upload', 15, 2), onclick: importJSON }, ' Import')),
         row('Import from CSV', 'Add stakeholders and securities from a spreadsheet, without wiping anything',
           el('button.btn.btn-ghost', { html: icon('upload', 15, 2), onclick: () => openCsvImport() }, ' Import CSV')),
         row('Restore points',
@@ -622,26 +454,11 @@ export function settingsView() {
     el('div.settings-section', {},
       el('h2', {}, 'Account'),
       el('div.settings-card', {},
-        row(username, import.meta.env.PROD ? 'WebOS workspace' : 'Signed in with Puter',
-          // Inside Puter (env 'app') the platform owns the session - no sign-out.
-          isPuterApp() ? null : el('button.btn.btn-ghost', {
-            html: icon('logout', 15, 2), onclick: confirmSignOut,
-          }, ' Sign out')))),
+
+        row(username, 'WebOS workspace', null))),
 
     el('p.small.muted', { style: { textAlign: 'center', margin: '10px 0 20px' } },
       'Cap Table is a tool, not legal advice. Confirm anything that matters with your counsel.')
   );
   return root;
-}
-
-export async function confirmSignOut() {
-  const ok = await confirmDialog({
-    title: 'Sign out?',
-    message: 'Your data stays safe in your Puter cloud and reappears when you sign back in.',
-    confirmLabel: 'Sign out',
-    danger: false,
-  });
-  if (!ok) return;
-  puter.auth.signOut();
-  location.reload();
 }

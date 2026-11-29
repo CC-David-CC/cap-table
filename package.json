@@ -1,7 +1,7 @@
 {
   "name": "cap-table",
   "version": "1.0.0",
-  "description": "Cap table management on Puter — ownership, equity, options, and fundraising in one place",
+  "description": "WebOS Cap Table with ownership, equity, options, and funding history",
   "type": "module",
   "private": true,
   "scripts": {

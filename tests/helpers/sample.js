@@ -4,7 +4,7 @@
  * and wipes it - through the normal, already-hardened path.
  */
 
-import { uid } from './util.js';
+import { uid } from '../../src/lib/util.js';
 
 export function sampleDataset() {
   // Named ahead of the awards below, which draw from it.

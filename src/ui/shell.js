@@ -1,18 +1,12 @@
 import { el, clear } from './dom.js';
 import { icon } from './icons.js';
-import { openModal, confirmDialog } from './modal.js';
-import { toast } from './toast.js';
+import { openModal } from './modal.js';
 import { openSecurityForm } from './securityform.js';
-import { openOnboarding } from './onboarding.js';
-import { openNewCompanyForm } from './companyform.js';
 import { openSearch } from './search.js';
-import { store, isRefusal } from '../lib/store.js';
+import { store } from '../lib/store.js';
 import { setCurrency, timeAgo } from '../lib/format.js';
-import { isPuterApp } from '../lib/env.js';
-import { wipeSampleData } from '../lib/sample.js';
 import { attentionItems, dbAsOf } from '../lib/captable.js';
 import { todayISO } from '../lib/util.js';
-import { LOGO_HTML } from '../views/auth.js';
 import { dashboardView } from '../views/dashboard.js';
 import { capTableView } from '../views/captable.js';
 import { securitiesView } from '../views/securities.js';
@@ -23,7 +17,7 @@ import { exitView } from '../views/exit.js';
 import { attentionView } from '../views/attention.js';
 import { historyView } from '../views/history.js';
 import { reportsView } from '../views/reports.js';
-import { settingsView, confirmSignOut } from '../views/settings.js';
+import { settingsView } from '../views/settings.js';
 
 /* The mobile tab bar holds four destinations plus More; routes marked
    tab: false live in the More sheet there. The desktop sidebar shows all. */
@@ -58,12 +52,11 @@ const ROUTE_SUBS = {
 };
 
 export function mountShell(appRoot) {
-  const sampleBanner = el('div');
   const viewWrap = el('div');
   const topbarTitle = el('h1.topbar-title');
-  const inner = el('div.main-inner', {}, sampleBanner, viewWrap);
+  const inner = el('div.main-inner', {}, viewWrap);
   const topbar = el('div.topbar', {},
-    el('span', { html: LOGO_HTML.replace('width="72" height="72"', 'width="26" height="26"'), style: { display: 'inline-flex' } }),
+    el('img', { src: './icon-192.png', width: 26, height: 26, alt: '' }),
     topbarTitle,
     el('button.icon-btn', {
       html: icon('search', 20, 2), 'aria-label': 'Search',
@@ -164,75 +157,8 @@ export function mountShell(appRoot) {
       || ROUTES[0];
   }
 
-  /* Sample-data banner: always visible while exploring, one-tap wipe. */
-  function renderSampleBanner() {
-    clear(sampleBanner);
-    if (import.meta.env.PROD || !store.settings.sampleData) return;
-    sampleBanner.append(el('div.sample-banner', {},
-      el('span.sample-banner-ic', { html: icon('sparkle', 14, 2.2) }),
-      el('span.grow', {}, 'Sample data: explore freely, nothing here is yours'),
-      el('button', {
-        onclick: async () => {
-          const ok = await confirmDialog({
-            title: 'Start fresh?',
-            message: 'All sample data is removed and you set up your own company from scratch.',
-            confirmLabel: 'Wipe sample data',
-          });
-          if (!ok) return;
-          try {
-            await wipeSampleData(store);
-          } catch (err) {
-            console.error(err);
-            toast('Couldn’t wipe. Check your connection', { icon: 'wifiOff' });
-            return;
-          }
-          openOnboarding();
-        },
-      }, 'Start fresh')
-    ));
-  }
-
-  /* Company switcher: the active company in the sidebar header, and a
-     sheet to jump between the account's companies or add one. */
-  function openCompanySwitcher() {
-    const content = el('div', {},
-      store.companies.map((c) => el('button.more-row', {
-        onclick: async () => {
-          modal.close();
-          if (c.id === store.activeCompanyId) return;
-          try {
-            await store.switchCompany(c.id);
-            navigate('#/');
-          } catch (err) {
-            console.error(err);
-            // A company deleted in another tab is a refusal in the store's
-            // words, not a connection problem - see isRefusal.
-            toast(isRefusal(err) ? err.message : 'Couldn’t switch. Check your connection',
-              { icon: isRefusal(err) ? 'alert' : 'wifiOff' });
-          }
-        },
-      },
-        el('span.more-ic', { html: icon('building', 18, 1.9) }),
-        el('span.grow', {},
-          el('div.t', {}, c.label || 'Untitled company'),
-          // With its creation time: two companies can carry one name - see the Companies card in Settings.
-          el('div.s', {}, [c.id === store.activeCompanyId ? 'Current company' : null, `created ${timeAgo(c.createdAt)}`]
-            .filter(Boolean).join(' · '))),
-        c.id === store.activeCompanyId
-          ? el('span', { html: icon('check', 16, 2.2), style: { display: 'inline-flex', color: 'var(--accent)' } })
-          : el('span', { html: icon('chevR', 16, 2), style: { color: 'var(--ink-3)', display: 'inline-flex' } }))),
-      el('button.more-row', {
-        onclick: () => { modal.close(); openNewCompanyForm({ onCreated: () => navigate('#/') }); },
-      },
-        el('span.more-ic', { html: icon('plus', 18, 2) }),
-        el('span.grow', {},
-          el('div.t', {}, 'New company'),
-          el('div.s', {}, 'A separate cap table under this account'))));
-    const modal = openModal({ title: 'Companies', content });
-  }
-
   /* Sidebar (desktop) */
-  const username = store.user?.username || 'Puter user';
+  const username = store.user?.username || 'WebOS user';
   /* The shortcut is on the button, so it is discoverable rather than folklore.
      Cmd on Apple keyboards, Ctrl everywhere else. */
   const searchButton = el('button.sidebar-search', {
@@ -247,12 +173,12 @@ export function mountShell(appRoot) {
   const brandCompany = el('button.brand-company', {
     type: 'button',
     'aria-haspopup': 'dialog',
-    title: import.meta.env.PROD ? 'Company settings' : 'Switch company',
-    onclick: import.meta.env.PROD ? () => { location.hash = '#/settings'; } : openCompanySwitcher,
+    title: 'Company settings',
+    onclick: () => { location.hash = '#/settings'; },
   });
   const sidebar = el('nav.sidebar', { 'aria-label': 'Main navigation' },
     el('div.brand', {},
-      el('span', { html: LOGO_HTML.replace('width="72" height="72"', 'width="30" height="30"'), style: { display: 'inline-flex' } }),
+      el('img', { src: './icon-192.png', width: 30, height: 30, alt: '' }),
       'Cap Table'
     ),
     brandCompany,
@@ -265,14 +191,7 @@ export function mountShell(appRoot) {
     }, ' Issue security'),
     el('div.sidebar-user', {},
       el('span.avatar', {}, username.charAt(0).toUpperCase()),
-      el('span.name', { title: username }, username),
-      // Inside Puter (env 'app') the platform owns the session - no sign-out.
-      isPuterApp() ? null : el('button.icon-btn', {
-        html: icon('logout', 18, 2),
-        'aria-label': 'Sign out',
-        title: 'Sign out',
-        onclick: confirmSignOut,
-      })
+      el('span.name', { title: username }, username)
     )
   );
 
@@ -396,7 +315,6 @@ export function mountShell(appRoot) {
     document.title = route.hash === '#/' && !node.dataset?.viewTitle ? 'Cap Table' : `${label} · Cap Table`;
     topbarTitle.textContent = label;
     renderNav();
-    renderSampleBanner();
     if (focusKey) {
       viewWrap.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
     }

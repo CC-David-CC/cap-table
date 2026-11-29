@@ -1,8 +1,7 @@
 # Permanent audit history
 
 History records business changes separately from the dashboard's recent activity
-feed. It retains complete before/after records, the authenticated Puter account
-identifier when available, recording time in UTC, business dates present in the
+feed. It retains complete before/after records, the WebOS session actor when available, recording time in UTC, business dates present in the
 changed records, action, source, and transaction ID. Security edits can include an
 optional explanation. An ordinary edit with no explicit business date says
 “not specified”; it does not invent an effective date from the recording time.
@@ -133,17 +132,13 @@ head; recovery is required before accepting more.
 
 ## Trust and compatibility
 
-This is an application-level append-only journal in the user's Puter account.
+The project stores an application-level append-only journal in its .captable file.
 It is not tamper-proof against the storage owner, old application versions, or
 another program with the same account credentials. The content digest detects
 damage, not malicious replacement by an authorized owner. Do not claim independent
 certification, legal compliance, or server-enforced multi-user permissions.
 
-Access is the existing authenticated account boundary, including audit exports
-and attachment metadata. There are no public share links. Future shared access
-(#90) must enforce authorization at a trusted boundary for the journal as well as
-the business records; client-side hidden controls are insufficient. Reload older
-app sessions when deploying this change so their writes use the journal.
+WebOS My files supplies the signed-in workspace boundary and the temporary guest session boundary. The journal and attachments use the same project scope. Shared access belongs to a separate service design.
 
 ## Verification
 
