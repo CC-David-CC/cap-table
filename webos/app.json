@@ -1,0 +1,8 @@
+{
+  "id": "cap-table",
+  "name": "Cap Table",
+  "entry": "index.mjs",
+  "extension": ".captable",
+  "schema": "cap-table/1",
+  "scopedStorage": true
+}

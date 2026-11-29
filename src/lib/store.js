@@ -1,3 +1,4 @@
+import {records,documents,user} from '../lib/project-storage.js';
 /**
  * Data layer on top of Puter KV.
  *
@@ -1432,7 +1433,7 @@ export class Store extends EventTarget {
     try { marker = Store.#decode(raw, null, key); } catch { return; }
     if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return;
     await Promise.allSettled(Array.from({ length: int(marker.__parts) }, (_, i) =>
-      puter.kv.del?.(Store.#partKey(key, i + 1, marker.generation))));
+      records().del?.(Store.#partKey(key, i + 1, marker.generation))));
   }
 
   static async #kvDelete(key) {
@@ -1514,7 +1515,7 @@ export class Store extends EventTarget {
        after another a three-part collection cost three sequential round
        trips on every load and on every write's check of it. */
     const parts = await Promise.all(Array.from({ length: int(value.__parts) }, (_, i) =>
-      puter.kv.get(Store.#partKey(key, i + 1, value.generation)).then((raw) => Store.#bytes(raw))));
+      records().get(Store.#partKey(key, i + 1, value.generation)).then((raw) => Store.#bytes(raw))));
     if (parts.some((part) => part === null)) throw new CorruptDataError(key);
     const text = parts.join('');
     if (value.digest && Store.#digest(text) !== value.digest) throw new CorruptDataError(key);
@@ -1876,7 +1877,7 @@ export class Store extends EventTarget {
       /* Together, and settled together: written one after another the parts
          cost one round trip each, and a failure raced to before the others
          had settled could leave a late one landing after the cleanup below. */
-      await finishWrites(parts.map((part, i) => puter.kv.set(Store.#partKey(key, i + 1, marker.generation), part)));
+      await finishWrites(parts.map((part, i) => records().set(Store.#partKey(key, i + 1, marker.generation), part)));
       this.#sending(key, encoded);
       published = true;
       await this.#publish(key, expected, encoded, { owed, revision: auditRevision });
@@ -2331,7 +2332,7 @@ export class Store extends EventTarget {
   }
 
   async init() {
-    this.user = await puter.auth.getUser().catch(() => null);
+    this.user = await user().catch(() => null);
     const [globalSettings, registryRaw] = await Promise.all([
       // The theme carries no data and is rebuilt from the default, so a
       // damaged value here is not worth refusing to start over.
@@ -2773,7 +2774,7 @@ export class Store extends EventTarget {
    * read, nothing is removed at all rather than guessed at.
    */
   async #deleteOrphanedFiles(paths) {
-    if (!paths.size || typeof puter.fs?.delete !== 'function') return;
+    if (!paths.size || typeof documents()?.delete !== 'function') return;
     const kept = new Set();
     try {
       for (const c of this.companies) {
@@ -2784,7 +2785,7 @@ export class Store extends EventTarget {
     }
     await Promise.allSettled([...paths]
       .filter((p) => !kept.has(p))
-      .map((p) => puter.fs.delete(p)));
+      .map((p) => documents().delete(p)));
   }
 
   /* ---------- Settings & company ---------- */
@@ -6477,7 +6478,7 @@ export class Store extends EventTarget {
     }, ['hiring']);
   }
 
-  /* ---------- Attachments (puter.fs) ---------- */
+  /* ---------- Attachments (documents()) ---------- */
 
   /**
    * Where an attachment lives: under the app's own directory in the user's
@@ -6502,7 +6503,7 @@ export class Store extends EventTarget {
   async #attachFile(recordId, file, fields, attach) {
     const epoch = this.#dataEpoch;
     const path = this.#attachmentPath(recordId, file.name);
-    await puter.fs.write(path, file, { createMissingParents: true });
+    await documents().write(path, file, { createMissingParents: true });
     const att = {
       id: uid(), name: str(file.name).slice(0, 120) || 'file',
       path, size: int(file.size), addedAt: Date.now(),
@@ -6521,7 +6522,7 @@ export class Store extends EventTarget {
     } catch (err) {
       // An ambiguous commit may have completed with its acknowledgement lost.
       // Keep the file until recovery determines whether its reference survived.
-      if (!this.unsaved) await puter.fs.delete(att.path).catch(() => {});
+      if (!this.unsaved) await documents().delete(att.path).catch(() => {});
       throw err;
     }
     return att;

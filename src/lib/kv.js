@@ -1,3 +1,4 @@
+import {records} from '../lib/project-storage.js';
 /**
  * Conditional writes over Puter's atomic list append. KV has no native CAS.
  *
@@ -80,7 +81,7 @@ export async function readKV(key) {
     let initial = null;
     let head = remembered;
     if (!head) {
-      initial = await puter.kv.get(key);
+      initial = await records().get(key);
       const parsed = decode(initial);
       head = parsed && typeof parsed === 'object' && Object.hasOwn(parsed, marker)
         ? pointer(parsed, key) : { revision: INITIAL, deleted: false };
@@ -93,8 +94,8 @@ export async function readKV(key) {
       // The link and the payload in one round trip. The payload is only
       // wasted when a successor exists, which means the start was behind.
       const [next, value] = await Promise.all([
-        puter.kv.get(linkKey(key, head.revision)).then(decode),
-        head.deleted || head.revision === INITIAL ? null : puter.kv.get(valueKey(key, head.revision)),
+        records().get(linkKey(key, head.revision)).then(decode),
+        head.deleted || head.revision === INITIAL ? null : records().get(valueKey(key, head.revision)),
       ]);
       if (absent(next)) {
         raw = value;
@@ -121,7 +122,7 @@ export async function readKV(key) {
       continue;
     }
     // Only a published successor justifies a missing immutable payload.
-    if (absent(await puter.kv.get(linkKey(key, head.revision)))) throw new KVReadError(key);
+    if (absent(await records().get(linkKey(key, head.revision)))) throw new KVReadError(key);
   }
   throw new KVReadError(key);
 }
@@ -131,7 +132,7 @@ export async function readKV(key) {
  * may have landed: leave its payload available for readback and rollback.
  */
 export async function compareAndSetKV(key, expected, raw, { revision = crypto.randomUUID() } = {}) {
-  if (typeof puter.kv.add !== 'function') {
+  if (typeof records().add !== 'function') {
     throw Object.assign(new Error('This Puter SDK does not support safe concurrent saves. Reload to update it.'), { refused: true });
   }
   if (!revisionId(revision)) throw new TypeError('Invalid publication revision');
@@ -140,7 +141,7 @@ export async function compareAndSetKV(key, expected, raw, { revision = crypto.ra
   const payload = valueKey(key, revision);
   if (!deleted) {
     try {
-      await puter.kv.set(payload, raw);
+      await records().set(payload, raw);
     } catch (err) {
       /* Nothing has been appended, so this revision can never be published:
          a payload that landed with its acknowledgement lost is unreachable,
@@ -148,12 +149,12 @@ export async function compareAndSetKV(key, expected, raw, { revision = crypto.ra
          that never reached the append, so a caller holding storage of its
          own behind the payload (a value written across parts) can tell it
          from an append that may have been accepted. */
-      await Promise.resolve().then(() => puter.kv.del?.(payload)).catch(() => {});
+      await Promise.resolve().then(() => records().del?.(payload)).catch(() => {});
       if (err && typeof err === 'object') err.unsent = true;
       throw err;
     }
   }
-  const candidates = decode(await puter.kv.add(linkKey(key, expected.revision), [proposed]));
+  const candidates = decode(await records().add(linkKey(key, expected.revision), [proposed]));
   /* An append that does not resolve to the list cannot say who won, which
      is the same missing capability as no append at all - said as such,
      rather than as a read failure the forms report as a connection problem. */
@@ -165,16 +166,16 @@ export async function compareAndSetKV(key, expected, raw, { revision = crypto.ra
   if (winner.revision !== revision) {
     // The winner is a published head, so the next read can start from it.
     remember(key, winner);
-    if (!deleted) await Promise.resolve().then(() => puter.kv.del?.(payload)).catch(() => {});
+    if (!deleted) await Promise.resolve().then(() => records().del?.(payload)).catch(() => {});
     throw new KVConflictError(key);
   }
   remember(key, { revision, deleted });
   // Neither a failed shortcut nor a failed cleanup invalidates the append,
   // and neither waits for the other.
   await Promise.allSettled([
-    Promise.resolve().then(() => puter.kv.set(key, JSON.stringify(proposed))),
+    Promise.resolve().then(() => records().set(key, JSON.stringify(proposed))),
     expected.revision === INITIAL ? null
-      : Promise.resolve().then(() => puter.kv.del?.(valueKey(key, expected.revision))),
+      : Promise.resolve().then(() => records().del?.(valueKey(key, expected.revision))),
   ]);
   return { raw: raw ?? null, revision };
 }

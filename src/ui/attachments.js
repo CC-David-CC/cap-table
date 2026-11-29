@@ -1,7 +1,8 @@
+import {documents} from '../lib/project-storage.js';
 /**
  * Document attachments: the paper behind the records. A signed SPA behind a
  * certificate, the option agreement behind a grant, the 409A report behind a
- * valuation - stored as files in the user's own Puter cloud via puter.fs,
+ * valuation - stored as files in the user's own Puter cloud via documents(),
  * with the record keeping only the path and a display name.
  */
 
@@ -62,7 +63,7 @@ export async function openAttachmentFile(att) {
     else toast('Allow pop-ups to view attachments', { icon: 'alert' });
   }
   try {
-    const stored = await puter.fs.read(att.path);
+    const stored = await documents().read(att.path);
     // Re-wrapped rather than passed through, so the type the browser sees is
     // the one vetted above and not the one the file carried in with.
     const blob = new Blob([await stored.arrayBuffer()],

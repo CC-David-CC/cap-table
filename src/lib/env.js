@@ -4,5 +4,5 @@
  * https://docs.puter.com/Utils/env/
  */
 export function isPuterApp() {
-  return typeof puter !== 'undefined' && puter.env === 'app';
+  return import.meta.env?.PROD || typeof puter !== 'undefined' && puter.env === 'app';
 }

@@ -335,7 +335,7 @@ export function settingsView() {
     // so without this the guided setup ambushes the user on their next visit
     // instead of picking up where the deletion left them. Same follow-on the
     // sample-data banner's "Start fresh" already does.
-    openOnboarding();
+    if (!import.meta.env.PROD) openOnboarding();
   }
 
   /* Company profile modal */
@@ -554,7 +554,7 @@ export function settingsView() {
           el('button.btn.btn-ghost', { onclick: editCompany }, store.company.name ? 'Edit' : 'Set up'))
       )),
 
-    el('div.settings-section', {},
+    import.meta.env.PROD ? null : el('div.settings-section', {},
       el('h2', {}, 'Companies'),
       el('div.settings-card', {},
         /* Every row says when its company was created. Two companies can
@@ -605,7 +605,7 @@ export function settingsView() {
       el('div.settings-card', {},
         row('Export', 'Download this company as JSON, with its history',
           el('button.btn.btn-ghost', { html: icon('download', 15, 2), onclick: exportJSON }, el('span', {}, ' Export'))),
-        row('Import', 'Restore a previous export, here or into a new company',
+        import.meta.env.PROD ? null : row('Import', 'Restore a previous export, here or into a new company',
           el('button.btn.btn-ghost', { html: icon('upload', 15, 2), onclick: importJSON }, ' Import')),
         row('Import from CSV', 'Add stakeholders and securities from a spreadsheet, without wiping anything',
           el('button.btn.btn-ghost', { html: icon('upload', 15, 2), onclick: () => openCsvImport() }, ' Import CSV')),
@@ -622,7 +622,7 @@ export function settingsView() {
     el('div.settings-section', {},
       el('h2', {}, 'Account'),
       el('div.settings-card', {},
-        row(username, 'Signed in with Puter',
+        row(username, import.meta.env.PROD ? 'WebOS workspace' : 'Signed in with Puter',
           // Inside Puter (env 'app') the platform owns the session - no sign-out.
           isPuterApp() ? null : el('button.btn.btn-ghost', {
             html: icon('logout', 15, 2), onclick: confirmSignOut,

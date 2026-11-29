@@ -167,7 +167,7 @@ export function mountShell(appRoot) {
   /* Sample-data banner: always visible while exploring, one-tap wipe. */
   function renderSampleBanner() {
     clear(sampleBanner);
-    if (!store.settings.sampleData) return;
+    if (import.meta.env.PROD || !store.settings.sampleData) return;
     sampleBanner.append(el('div.sample-banner', {},
       el('span.sample-banner-ic', { html: icon('sparkle', 14, 2.2) }),
       el('span.grow', {}, 'Sample data: explore freely, nothing here is yours'),
@@ -247,8 +247,8 @@ export function mountShell(appRoot) {
   const brandCompany = el('button.brand-company', {
     type: 'button',
     'aria-haspopup': 'dialog',
-    title: 'Switch company',
-    onclick: openCompanySwitcher,
+    title: import.meta.env.PROD ? 'Company settings' : 'Switch company',
+    onclick: import.meta.env.PROD ? () => { location.hash = '#/settings'; } : openCompanySwitcher,
   });
   const sidebar = el('nav.sidebar', { 'aria-label': 'Main navigation' },
     el('div.brand', {},
