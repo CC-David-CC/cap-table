@@ -1,0 +1,196 @@
+BEGIN;
+INSERT INTO webos_teams.document_format VALUES('cap-table','.captable','webos_cap_table.native_editions'::regclass);
+INSERT INTO webos_teams.command VALUES
+    ('cap-table','cap-table.finance'),('cap-table','cap-table.investor'),('cap-table','cap-table.employee');
+
+-- One combination authorizes one issuer and, for an investor or employee,
+-- one holder. It cannot imply access to all issuers or all holders.
+CREATE TABLE webos_cap_table.viewer_scope (
+    business uuid, project uuid, viewer text, issuer text, role text, holder text,
+    command text GENERATED ALWAYS AS ('cap-table.'||role) STORED,
+    PRIMARY KEY (business,project,viewer,issuer,role,holder),
+    FOREIGN KEY (business,project,viewer,command) REFERENCES webos_teams.project_grant ON DELETE CASCADE,
+    CHECK (issuer ~ '^[A-Za-z0-9_-]{1,128}$'),
+    CHECK (role='finance' AND holder='' OR role IN ('investor','employee') AND holder ~ '^[A-Za-z0-9_-]{1,128}$')
+);
+CREATE INDEX cap_table_scope_by_viewer ON webos_cap_table.viewer_scope(viewer,business,project);
+ALTER TABLE webos_cap_table.viewer_scope ENABLE ROW LEVEL SECURITY;
+
+CREATE FUNCTION webos_cap_table.issuer_backups(owner_id text,file_id uuid,edition bigint)
+RETURNS TABLE(issuer text,backup jsonb)
+LANGUAGE sql STABLE SET search_path=pg_catalog SET jit=off AS $$
+    WITH source AS (
+        SELECT webos_cap_table.read_shell(owner_id,file_id,edition) AS doc,
+            (SELECT coalesce(jsonb_object_agg(key,body),'{}')
+             FROM webos_cap_table.read_ledger(owner_id,file_id,edition)) AS ledger
+    ), editions AS (
+        SELECT e->>'id' issuer,e->'backup' book,ledger FROM source s
+        CROSS JOIN LATERAL jsonb_array_elements(s.doc->'companies') e
+        WHERE s.doc->>'format'='captable-portfolio'
+        UNION ALL
+        SELECT webos_cap_table.current_value(s.ledger,'captable:companies:v1')->>'activeId',s.doc->'backup',s.ledger
+        FROM source s WHERE s.doc->>'format' IS DISTINCT FROM 'captable-portfolio'
+    )
+    SELECT e.issuer,webos_cap_table.project_backup(e.book-'auditArchive',e.issuer,e.ledger,true)
+    FROM editions e WHERE e.book IS NOT NULL
+$$;
+
+CREATE FUNCTION webos_cap_table.manager_entry(team uuid,names text[],expected text)
+RETURNS webos_files.current_entry LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.manager(team); entry webos_files.current_entry;
+BEGIN
+    IF NOT webos_files.preview_available('cap-table') THEN RAISE EXCEPTION 'Cap Table preview unavailable' USING ERRCODE='42501'; END IF;
+    SELECT * INTO entry FROM webos_files.find_entry(who,names);
+    PERFORM webos_files.check_expected(who,entry.id,entry.ordinal,expected);
+    IF entry.id IS NULL OR expected IS NULL OR NOT EXISTS(SELECT FROM webos_cap_table.edition e
+           WHERE (e.subject,e.item,e.ordinal)=(who,entry.id,entry.ordinal))
+       OR EXISTS(SELECT FROM webos_teams.project p WHERE (p.owner_subject,p.item)=(who,entry.id) AND p.business<>team) THEN
+        RAISE EXCEPTION 'Choose the accepted Cap Table project for this business' USING ERRCODE='42501';
+    END IF;
+    RETURN entry;
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.primary_cash_issue(certificate jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $$
+    SELECT certificate->>'kind'='shares'
+      AND coalesce((certificate->>'cashInvested')::numeric,(certificate->>'pricePerShare')::numeric)>0
+      AND nullif(certificate->>'closedAt','') IS NULL AND nullif(certificate->>'cancelledDate','') IS NULL
+      AND NOT (certificate ?| ARRAY['fromTransferId','fromConvertibleId','fromOptionId','fromRsuId','fromWarrantId'])
+      AND certificate->'antiDilution' IS DISTINCT FROM 'true'
+$$;
+
+CREATE FUNCTION webos_cap_table.issuer_options(team uuid,names text[],expected text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE entry webos_files.current_entry;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    entry:=webos_cap_table.manager_entry(team,names,expected);
+    RETURN jsonb_build_object(
+        'issuers',coalesce((SELECT jsonb_agg(jsonb_build_object('id',b.issuer,'name',b.backup#>>'{company,name}',
+            'currency',b.backup#>>'{company,currency}','certificates',(
+                SELECT coalesce(jsonb_agg(jsonb_build_object('id',c->>'id','label',c->>'label','date',c->>'date',
+                    'quantity',c->'quantity','unitPrice',c->'pricePerShare') ORDER BY n),'[]')
+                FROM jsonb_array_elements(b.backup->'securities') WITH ORDINALITY a(c,n)
+                WHERE webos_cap_table.primary_cash_issue(c)),
+            'holders',(
+                SELECT coalesce(jsonb_agg(jsonb_build_object('id',p->>'id','name',p->>'name') ORDER BY p->>'name',p->>'id'),'[]')
+                FROM jsonb_array_elements(b.backup->'stakeholders') p)) ORDER BY b.issuer)
+            FROM webos_cap_table.issuer_backups(entry.subject,entry.id,entry.ordinal) b),'[]'),
+        'grants',coalesce((SELECT jsonb_agg(jsonb_build_object('viewer',s.viewer,'issuer',s.issuer,
+            'holder',s.holder,'role',s.role) ORDER BY s.issuer,s.role,s.holder,s.viewer)
+            FROM webos_cap_table.viewer_scope s JOIN webos_teams.project p USING(business,project)
+            WHERE (s.business,p.owner_subject,p.item)=(team,entry.subject,entry.id)),'[]'));
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.share_issuer(team uuid,names text[],expected text,subject_id text,issuer_id text,
+    intended_role text, holder_id text, active boolean)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE entry webos_files.current_entry; project_id uuid; book jsonb;
+BEGIN
+    IF intended_role IS NULL OR intended_role NOT IN ('finance','investor','employee') OR holder_id IS NULL
+        OR (intended_role='finance') IS DISTINCT FROM (holder_id='') OR active IS NULL
+        OR coalesce(issuer_id,'') !~ '^[A-Za-z0-9_-]{1,128}$' THEN
+        RAISE EXCEPTION 'Choose an issuer, scope and holder if applicable' USING ERRCODE='22023';
+    END IF;
+    PERFORM pg_advisory_xact_lock(4831,0);
+    entry:=webos_cap_table.manager_entry(team,names,expected);
+    project_id:=webos_teams.bind_project(team,names,expected,'cap-table');
+    IF active THEN
+        SELECT b.backup INTO book FROM webos_cap_table.issuer_backups(entry.subject,entry.id,entry.ordinal) b WHERE b.issuer=issuer_id;
+        IF NOT FOUND OR (holder_id<>'' AND NOT EXISTS(
+            SELECT FROM jsonb_array_elements(book->'stakeholders') p WHERE p->>'id'=holder_id
+        )) THEN RAISE EXCEPTION 'Choose a holder in the selected issuer' USING ERRCODE='22023'; END IF;
+        PERFORM webos_teams.set_grant(team,project_id,subject_id,'cap-table.'||intended_role,true);
+        INSERT INTO webos_cap_table.viewer_scope(business,project,viewer,issuer,role,holder)
+            VALUES(team,project_id,subject_id,issuer_id,intended_role,holder_id) ON CONFLICT DO NOTHING;
+    ELSE
+        DELETE FROM webos_cap_table.viewer_scope s
+        WHERE (s.business,s.project,s.viewer,s.issuer,s.role,s.holder)=(team,project_id,subject_id,issuer_id,intended_role,holder_id);
+        IF NOT EXISTS(SELECT FROM webos_cap_table.viewer_scope s
+                WHERE (s.business,s.project,s.viewer,s.role)=(team,project_id,subject_id,intended_role)) THEN
+            PERFORM webos_teams.set_grant(team,project_id,subject_id,'cap-table.'||intended_role,false);
+        END IF;
+    END IF;
+    RETURN project_id;
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.my_issuer_roles() RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.actor('read');
+BEGIN
+    IF NOT webos_files.preview_available('cap-table') THEN RAISE EXCEPTION 'Cap Table preview unavailable' USING ERRCODE='42501'; END IF;
+    RETURN coalesce((
+        SELECT jsonb_agg(jsonb_build_object('business',g.business,'name',b.name,'project',g.project,'issuer',g.issuer,'role',g.role)
+            ORDER BY b.name,g.issuer,g.role,g.project)
+        FROM (SELECT DISTINCT business,project,issuer,role FROM webos_cap_table.viewer_scope WHERE viewer=who) g
+        JOIN webos_teams.business b ON b.id=g.business
+        JOIN webos_teams.project p USING(business,project)
+        JOIN webos_identity.account u ON u.subject=p.owner_subject AND NOT u.disabled
+        JOIN webos_teams.enrolled a ON a.subject=p.owner_subject
+        JOIN webos_teams.member m ON (m.business,m.subject,m.role)=(p.business,p.owner_subject,'manager')
+        JOIN webos_files.home h ON h.subject=p.owner_subject AND h.enabled AND h.state='ready'
+        JOIN webos_files.home_permission hp ON (hp.subject,hp.operation,hp.allowed)=(h.subject,'read',true)
+        JOIN webos_files.app_preview ap ON (ap.subject,ap.app)=(p.owner_subject,'cap-table')
+    ),'[]');
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.issuer_access(team uuid,project_id uuid,issuer_id text,mode text,operation text)
+RETURNS webos_files.current_entry LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.actor(operation); binding webos_teams.project; entry webos_files.current_entry;
+BEGIN
+    IF mode IS NULL OR mode NOT IN ('finance','investor','employee') OR NOT webos_files.preview_available('cap-table') THEN
+        RAISE EXCEPTION 'Cap Table issuer access unavailable' USING ERRCODE='42501';
+    END IF;
+    binding:=webos_teams.assigned_project(team,project_id,'cap-table','cap-table.'||mode,operation);
+    PERFORM FROM webos_cap_table.viewer_scope s
+      WHERE (s.business,s.project,s.viewer,s.issuer,s.role)=(team,project_id,who,issuer_id,mode) FOR SHARE;
+    IF NOT FOUND OR NOT EXISTS(SELECT FROM webos_files.app_preview p
+            WHERE (p.subject,p.app)=(binding.owner_subject,'cap-table') FOR SHARE) THEN
+        RAISE EXCEPTION 'Cap Table issuer access unavailable' USING ERRCODE='42501';
+    END IF;
+    SELECT * INTO STRICT entry FROM webos_files.current_entry e
+    WHERE (e.subject,e.id)=(binding.owner_subject,binding.item);
+    RETURN entry;
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.scoped_issuer(team uuid,project_id uuid,issuer_id text,mode text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+DECLARE entry webos_files.current_entry; book jsonb; who text;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_teams.actor('read');
+    entry:=webos_cap_table.issuer_access(team,project_id,issuer_id,mode,'read');
+    SELECT b.backup INTO book FROM webos_cap_table.issuer_backups(entry.subject,entry.id,entry.ordinal) b WHERE issuer_id=b.issuer;
+    IF NOT FOUND THEN RAISE EXCEPTION 'The assigned issuer is unavailable' USING ERRCODE='42501'; END IF;
+    RETURN jsonb_build_object('name',book#>>'{company,name}','currency',book#>>'{company,currency}',
+        'revision',entry.id::text||'.'||entry.ordinal::text,
+        'securities',coalesce((
+            SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+                'id',s->'id','label',s->'label','kind',s->'kind','quantity',s->'quantity',
+                'date',coalesce(s->'date',s->'grantDate'),'closedAt',s->'closedAt','cancelledDate',s->'cancelledDate')
+                ||CASE WHEN mode='finance' THEN jsonb_build_object('unitPrice',s->'pricePerShare','classId',s->'classId')
+                       WHEN mode='employee' THEN jsonb_build_object('strike',s->'strike','vestingMonths',s->'vestingMonths',
+                           'cliffMonths',s->'cliffMonths','vestingTranches',s->'vestingTranches')
+                       ELSE '{}'::jsonb END) ORDER BY n)
+            FROM jsonb_array_elements(book->'securities') WITH ORDINALITY a(s,n)
+            WHERE (mode='finance' AND s->>'kind'='shares')
+              OR (mode='investor' AND s->>'kind' IN ('shares','note','safe')
+                  OR mode='employee' AND s->>'kind' IN ('shares','option','rsu','warrant'))
+                 AND EXISTS(SELECT FROM webos_cap_table.viewer_scope allowed
+                     WHERE (allowed.business,allowed.project,allowed.viewer,allowed.issuer,allowed.role,allowed.holder)=
+                           (team,project_id,who,issuer_id,mode,s->>'stakeholderId'))
+        ),'[]'));
+END
+$$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA webos_cap_table FROM PUBLIC;
+GRANT USAGE ON SCHEMA webos_cap_table TO :"files_role";
+GRANT EXECUTE ON FUNCTION webos_cap_table.issuer_options(uuid,text[],text),
+     webos_cap_table.share_issuer(uuid,text[],text,text,text,text,text,boolean),
+     webos_cap_table.my_issuer_roles(),webos_cap_table.scoped_issuer(uuid,uuid,text,text) TO :"files_role";
+COMMIT;

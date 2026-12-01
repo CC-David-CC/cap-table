@@ -1,0 +1,309 @@
+BEGIN;
+CREATE TABLE webos_cap_table.financing_origin (
+    business uuid REFERENCES webos_teams.business,
+    portable_id text,
+    owner_subject text NOT NULL, item uuid NOT NULL,
+    PRIMARY KEY(business,portable_id),
+    UNIQUE(owner_subject,item),
+    FOREIGN KEY(owner_subject,item) REFERENCES webos_files.item
+);
+CREATE TABLE webos_cap_table.funding (
+    approval uuid PRIMARY KEY,
+    route uuid NOT NULL REFERENCES webos_accounting.route,
+    certificate text NOT NULL CHECK (certificate ~ '^[A-Za-z0-9_-]{1,128}$'),
+    source bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    actor text NOT NULL REFERENCES webos_identity.subject,
+    posted uuid NOT NULL UNIQUE REFERENCES webos_accounting.event,
+    basis text NOT NULL CHECK (basis ~ '^[a-f0-9]{64}$'),
+    corrects uuid UNIQUE REFERENCES webos_cap_table.funding,
+    CHECK (approval<>corrects),
+    approved_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX cap_table_funding_by_certificate ON webos_cap_table.funding(route,certificate);
+CREATE TABLE webos_cap_table.funding_reversal (
+    approval uuid PRIMARY KEY REFERENCES webos_cap_table.funding,
+    request uuid NOT NULL UNIQUE,
+    source bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    actor text NOT NULL REFERENCES webos_identity.subject,
+    posted uuid NOT NULL UNIQUE REFERENCES webos_accounting.event,
+    reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 500),
+    approved_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+ALTER TABLE webos_cap_table.financing_origin ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_cap_table.funding ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_cap_table.funding_reversal ENABLE ROW LEVEL SECURITY;
+
+CREATE FUNCTION webos_cap_table.finance_basis(book jsonb,certificate jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $$
+    SELECT encode(sha256(convert_to(jsonb_build_array(book#>'{company,currency}',certificate->'kind',
+        certificate->'stakeholderId',certificate->'classId',certificate->'date',certificate->'quantity',
+        certificate->'pricePerShare',certificate->'cashInvested')::text,'UTF8')),'hex')
+$$;
+
+CREATE FUNCTION webos_cap_table.funding_target(owner_id text,file_id uuid,edition bigint,issuer_id text,certificate_id text)
+RETURNS TABLE(certificate jsonb,currency text,basis text,minor numeric)
+LANGUAGE sql STABLE SET search_path=pg_catalog SET jit=off AS $$
+    SELECT s,book.backup#>>'{company,currency}',webos_cap_table.finance_basis(book.backup,s),
+        coalesce((s->>'cashInvested')::numeric,(s->>'quantity')::numeric*(s->>'pricePerShare')::numeric)*100
+    FROM webos_cap_table.issuer_backups(owner_id,file_id,edition) book
+    CROSS JOIN LATERAL jsonb_array_elements(book.backup->'securities') s
+    WHERE book.issuer=issuer_id AND s->>'id'=certificate_id AND s->>'kind'='shares'
+$$;
+
+CREATE FUNCTION webos_cap_table.accounting_options(team uuid,names text[],expected text,issuer_id text,dst text[],destination_revision text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+DECLARE entry webos_files.current_entry; dest record; currency_code text;
+BEGIN
+    IF NOT webos_files.preview_available('accounting') THEN RAISE EXCEPTION 'Accounting preview unavailable' USING ERRCODE='42501'; END IF;
+    PERFORM pg_advisory_xact_lock(4831,0);
+    entry:=webos_cap_table.manager_entry(team,names,expected);
+    SELECT * INTO dest FROM webos_files.file_info(dst);
+    IF dest.id IS NULL OR dest.id::text||'.'||dest.ordinal::text IS DISTINCT FROM destination_revision THEN
+        RAISE EXCEPTION 'Reopen the accepted Accounting project before connecting it' USING ERRCODE='WF409';
+    END IF;
+    SELECT b.backup#>>'{company,currency}' INTO currency_code
+    FROM webos_cap_table.issuer_backups(entry.subject,entry.id,entry.ordinal) b WHERE b.issuer=issuer_id;
+    IF currency_code IS NULL THEN RAISE EXCEPTION 'Choose an issuer in the accepted Cap Table' USING ERRCODE='22023'; END IF;
+    RETURN coalesce((
+        SELECT jsonb_agg(jsonb_build_object('id',b.local_id,'name',b.backup_header#>>'{settings,companyName}','accounts',(
+            SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'name',a.fields->>'name','type',a.fields->>'type')
+               ORDER BY a.fields->>'name',a.id),'[]')
+            FROM webos_accounting.record a WHERE (a.book,a.collection)=(b.book,'accounts')
+              AND a.fields->>'type' IN ('bank','equity') AND coalesce(a.fields->'active','true')='true')
+        ) ORDER BY b.position)
+        FROM webos_accounting.snapshot s JOIN webos_accounting.book b USING(snapshot)
+        WHERE (s.owner_subject,s.item,s.ordinal)=(entry.subject,dest.id,dest.ordinal)
+            AND coalesce(b.backup_header#>>'{settings,currency}','USD')=currency_code
+    ),'[]');
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.connect_accounting(team uuid,names text[],expected text,issuer_id text,dst text[],
+    destination_revision text,book_id text,bank text,equity text,reference_domain text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+DECLARE entry webos_files.current_entry; dest record; currency_code text; portable text;
+    source_project_id uuid; dest_project uuid; dest_book bigint; link webos_accounting.route; accounts jsonb;
+BEGIN
+    IF NOT webos_files.preview_available('accounting') THEN RAISE EXCEPTION 'Accounting preview unavailable' USING ERRCODE='42501'; END IF;
+    IF bank IS NULL OR equity IS NULL OR bank=equity OR reference_domain IS NULL
+        OR length(reference_domain) NOT BETWEEN 1 AND 120 OR btrim(reference_domain)<>reference_domain THEN
+        RAISE EXCEPTION 'Choose distinct cash and equity accounts and a bank statement domain' USING ERRCODE='22023';
+    END IF;
+    PERFORM pg_advisory_xact_lock(4831,0);
+    entry:=webos_cap_table.manager_entry(team,names,expected);
+    SELECT * INTO dest FROM webos_files.file_info(dst);
+    IF dest.id IS NULL OR dest.id::text||'.'||dest.ordinal::text IS DISTINCT FROM destination_revision THEN
+        RAISE EXCEPTION 'Reopen the accepted Accounting project before connecting it' USING ERRCODE='WF409';
+    END IF;
+    SELECT b.backup#>>'{company,currency}' INTO currency_code
+    FROM webos_cap_table.issuer_backups(entry.subject,entry.id,entry.ordinal) b WHERE b.issuer=issuer_id;
+    IF currency_code IS NULL THEN RAISE EXCEPTION 'Choose an issuer in the current Cap Table' USING ERRCODE='22023'; END IF;
+    portable:=webos_cap_table.read_shell(entry.subject,entry.id,entry.ordinal)->>'projectId';
+    IF EXISTS(SELECT FROM webos_cap_table.financing_origin o WHERE (o.business,o.portable_id)=(team,portable)
+          AND (o.owner_subject,o.item)<>(entry.subject,entry.id)) THEN
+        RAISE EXCEPTION 'This project already has a financing origin' USING ERRCODE='WF409';
+    END IF;
+    source_project_id:=webos_teams.bind_project(team,names,expected,'cap-table');
+    dest_project:=webos_accounting.bind_book(team,dst,destination_revision);
+    SELECT b.book INTO dest_book FROM webos_accounting.snapshot s JOIN webos_accounting.book b USING(snapshot)
+      WHERE (s.owner_subject,s.item,s.ordinal,b.local_id)=(entry.subject,dest.id,dest.ordinal,book_id)
+        AND coalesce(b.backup_header#>>'{settings,currency}','USD')=currency_code;
+    IF dest_book IS NULL OR
+        NOT EXISTS(SELECT FROM webos_accounting.record a WHERE (a.book,a.collection,a.id)=(dest_book,'accounts',bank)
+            AND a.fields->>'type'='bank' AND coalesce(a.fields->'active','true')='true') OR
+        NOT EXISTS(SELECT FROM webos_accounting.record a WHERE (a.book,a.collection,a.id)=(dest_book,'accounts',equity)
+            AND a.fields->>'type'='equity' AND coalesce(a.fields->'active','true')='true') THEN
+        RAISE EXCEPTION 'Match the issuer currency and choose active cash and equity accounts' USING ERRCODE='22023';
+    END IF;
+    accounts:=jsonb_build_object('bank',bank,'equity',equity);
+    SELECT * INTO link FROM webos_accounting.route r
+    WHERE (r.business,r.source_project,r.source_book,r.purpose)=(team,source_project_id,issuer_id,'capital');
+    IF FOUND THEN
+        IF (link.destination,link.destination_book,link.reference_domain) IS DISTINCT FROM (dest_project,book_id,reference_domain)
+          OR accounts IS DISTINCT FROM (SELECT jsonb_object_agg(source_account,target_account)
+                                        FROM webos_accounting.account_mapping WHERE route=link.route) THEN
+            RAISE EXCEPTION 'An existing financing connection uses different accounts' USING ERRCODE='WF409';
+        END IF;
+        RETURN link.route;
+    END IF;
+    INSERT INTO webos_cap_table.financing_origin VALUES(team,portable,entry.subject,entry.id) ON CONFLICT DO NOTHING;
+    INSERT INTO webos_accounting.route(business,source_project,source_book,destination,destination_book,starting_ordinal,reference_domain,purpose)
+      VALUES(team,source_project_id,issuer_id,dest_project,book_id,entry.ordinal,reference_domain,'capital') RETURNING * INTO link;
+    INSERT INTO webos_accounting.account_mapping SELECT link.route,m.key,m.value FROM jsonb_each_text(accounts) m;
+    RETURN link.route;
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.funding_route(team uuid,entry webos_files.current_entry,issuer_id text)
+RETURNS webos_accounting.route LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+DECLARE result webos_accounting.route;
+BEGIN
+    SELECT r.* INTO result FROM webos_accounting.route r JOIN webos_teams.project p
+      ON (p.business,p.project)=(r.business,r.source_project)
+    WHERE (p.business,p.owner_subject,p.item,r.purpose,r.source_book)=(team,entry.subject,entry.id,'capital',issuer_id);
+    IF NOT FOUND THEN RAISE EXCEPTION 'Connect this issuer to an Accounting book first' USING ERRCODE='WF409'; END IF;
+    RETURN result;
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.approve_funding(team uuid,names text[],expected text,issuer_id text,certificate_id text,
+     request_id uuid,statement_reference text,cash_day date) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+DECLARE entry webos_files.current_entry; link webos_accounting.route; terms record; prior webos_cap_table.funding;
+    mapping jsonb; event_id uuid; source_rev bigint; predecessor uuid; reversal_event uuid;
+BEGIN
+    IF request_id IS NULL OR cash_day IS NULL OR statement_reference IS NULL OR length(statement_reference) NOT BETWEEN 1 AND 120
+       OR statement_reference<>btrim(statement_reference) THEN
+        RAISE EXCEPTION 'Choose a cash date and the original bank statement reference' USING ERRCODE='22023';
+    END IF;
+    PERFORM pg_advisory_xact_lock(4831,0);
+    entry:=webos_cap_table.manager_entry(team,names,expected);
+    link:=webos_cap_table.funding_route(team,entry,issuer_id);
+    SELECT * INTO terms FROM webos_cap_table.funding_target(entry.subject,entry.id,entry.ordinal,issuer_id,certificate_id);
+    IF NOT FOUND OR webos_cap_table.primary_cash_issue(terms.certificate) IS DISTINCT FROM true
+         OR terms.minor NOT BETWEEN 1 AND 9007199254740991 OR terms.minor<>trunc(terms.minor)
+         OR terms.currency='JPY' AND mod(terms.minor,100)<>0 THEN
+        RAISE EXCEPTION 'Choose an open primary share issue with an exact cash amount' USING ERRCODE='22023';
+    END IF;
+    source_rev:=webos_exchange.reference(entry.subject,entry.id,entry.ordinal);
+    SELECT * INTO prior FROM webos_cap_table.funding f WHERE f.approval=request_id;
+    IF FOUND THEN
+        IF (prior.route,prior.source,prior.certificate) IS DISTINCT FROM (link.route,source_rev,certificate_id)
+           OR NOT EXISTS(SELECT FROM webos_accounting.event e JOIN webos_accounting.bank_reference b ON b.canonical=e.event
+               WHERE e.event=prior.posted AND b.reference=statement_reference AND e.day=cash_day) THEN
+            RAISE EXCEPTION 'The prior approval request had different inputs' USING ERRCODE='WF409';
+        END IF;
+        RETURN jsonb_build_object('approval',prior.approval,'event',prior.posted,'revision',expected);
+    END IF;
+    IF EXISTS(SELECT FROM webos_cap_table.funding f LEFT JOIN webos_cap_table.funding_reversal v USING(approval)
+          WHERE (f.route,f.certificate)=(link.route,certificate_id) AND v.approval IS NULL) THEN
+        RAISE EXCEPTION 'This certificate already has a current financing approval' USING ERRCODE='WF409';
+    END IF;
+    SELECT f.approval,v.posted INTO predecessor,reversal_event FROM webos_cap_table.funding f
+      JOIN webos_cap_table.funding_reversal v USING(approval)
+      WHERE (f.route,f.certificate)=(link.route,certificate_id)
+      ORDER BY f.approved_at DESC,f.approval DESC LIMIT 1;
+    IF reversal_event IS NOT NULL AND EXISTS(
+        SELECT FROM webos_accounting.event e WHERE e.event=reversal_event AND e.day>cash_day
+    ) THEN RAISE EXCEPTION 'A replacement must be dated on or after its linked reversal' USING ERRCODE='WF409'; END IF;
+    SELECT jsonb_object_agg(source_account,target_account) INTO mapping FROM webos_accounting.account_mapping WHERE route=link.route;
+    event_id:=webos_accounting.emit(link,'capital:'||request_id,entry.ordinal,'capital-issue',cash_day,terms.currency,
+        'Accepted capital subscription',
+        jsonb_build_array(jsonb_build_array(mapping->>'bank',terms.minor::bigint,'Cash received'),
+                          jsonb_build_array(mapping->>'equity',-terms.minor::bigint,'Share capital received')),
+        mapping->>'bank',statement_reference);
+    -- One bank receipt cannot fund two certificates. The Accounting posting
+    -- can already be recognized across other sources by its reference.
+    IF EXISTS(SELECT FROM webos_cap_table.funding f WHERE f.posted=event_id) THEN
+        RAISE EXCEPTION 'This bank receipt already funds a certificate' USING ERRCODE='WF409';
+    END IF;
+    INSERT INTO webos_cap_table.funding(approval,route,certificate,source,actor,posted,basis,corrects)
+        VALUES(request_id,link.route,certificate_id,source_rev,entry.subject,event_id,terms.basis,predecessor);
+    IF reversal_event IS NOT NULL THEN
+        INSERT INTO webos_accounting.prerequisite VALUES(event_id,reversal_event);
+    END IF;
+    RETURN jsonb_build_object('approval',request_id,'event',event_id,'revision',expected);
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.reverse_funding(team uuid,names text[],expected text,issuer_id text,approval_id uuid,
+     request_id uuid,cash_day date,reason text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE entry webos_files.current_entry; link webos_accounting.route; approved webos_cap_table.funding;
+    receipt webos_cap_table.funding_reversal; original webos_accounting.event; lines jsonb; event_id uuid; source_rev bigint;
+BEGIN
+    IF request_id IS NULL OR cash_day IS NULL OR reason IS NULL OR length(btrim(reason)) NOT BETWEEN 1 AND 500 THEN
+        RAISE EXCEPTION 'A correction date and reason are required' USING ERRCODE='22023';
+    END IF;
+    PERFORM pg_advisory_xact_lock(4831,0);
+    entry:=webos_cap_table.manager_entry(team,names,expected);
+    link:=webos_cap_table.funding_route(team,entry,issuer_id);
+    SELECT * INTO approved FROM webos_cap_table.funding f WHERE (f.route,f.approval)=(link.route,approval_id);
+    IF NOT FOUND THEN RAISE EXCEPTION 'Approval unavailable for this issuer' USING ERRCODE='42501'; END IF;
+    source_rev:=webos_exchange.reference(entry.subject,entry.id,entry.ordinal);
+    SELECT * INTO receipt FROM webos_cap_table.funding_reversal v WHERE v.approval=approval_id;
+    IF FOUND THEN
+        IF (receipt.request,receipt.source,receipt.reason) IS DISTINCT FROM (request_id,source_rev,btrim(reason)) OR
+            NOT EXISTS(SELECT FROM webos_accounting.event e WHERE e.event=receipt.posted AND e.day=cash_day) THEN
+            RAISE EXCEPTION 'This approval already has a different reversal' USING ERRCODE='WF409';
+        END IF;
+        RETURN jsonb_build_object('approval',approval_id,'event',receipt.posted,'revision',expected);
+    END IF;
+    SELECT * INTO STRICT original FROM webos_accounting.event e WHERE e.event=approved.posted;
+    IF original.route<>link.route OR cash_day<original.day THEN
+        RAISE EXCEPTION 'Reverse cash only from its original financing route and on or after the receipt' USING ERRCODE='WF409';
+    END IF;
+    SELECT jsonb_agg(jsonb_build_array(l.account,-l.amount,l.memo) ORDER BY l.position) INTO lines
+    FROM webos_accounting.event_line l WHERE l.event=approved.posted;
+    event_id:=webos_accounting.emit(link,'capital-reversal:'||request_id,entry.ordinal,'capital-reversal',
+        cash_day,original.currency,'Capital correction · '||btrim(reason),lines,NULL,NULL,approved.posted);
+    INSERT INTO webos_cap_table.funding_reversal(approval,request,source,actor,posted,reason)
+        VALUES(approval_id,request_id,source_rev,entry.subject,event_id,btrim(reason));
+    RETURN jsonb_build_object('approval',approval_id,'event',event_id,'revision',expected);
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.protect_funding_basis() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+BEGIN
+    IF NEW.codec='cap-table/1-json-1' AND EXISTS(
+        SELECT FROM webos_cap_table.funding f JOIN webos_accounting.route r USING(route)
+        JOIN webos_teams.project p ON (p.business,p.project)=(r.business,r.source_project)
+        LEFT JOIN webos_cap_table.funding_reversal v USING(approval)
+        WHERE (p.owner_subject,p.item)=(NEW.subject,NEW.id) AND v.approval IS NULL AND NOT EXISTS(
+            SELECT FROM webos_cap_table.funding_target(NEW.subject,NEW.id,NEW.ordinal,r.source_book,f.certificate) t
+            WHERE t.basis=f.basis)
+    ) THEN RAISE EXCEPTION 'An approved financing basis requires a linked reversal before its monetary facts change' USING ERRCODE='WF409'; END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER z_cap_table_funding_basis AFTER INSERT ON webos_files.revision
+    FOR EACH ROW EXECUTE FUNCTION webos_cap_table.protect_funding_basis();
+
+CREATE FUNCTION webos_cap_table.funding_history(team uuid,entry webos_files.current_entry,issuer_id text) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(jsonb_agg(jsonb_build_object('approval',f.approval,'certificate',f.certificate,'actor',f.actor,
+        'approvedAt',f.approved_at,'sourceRevision',sf.item::text||'.'||sf.ordinal::text,'date',cash.day,'currency',cash.currency,
+        'hundredths',(SELECT sum(l.amount)::text FROM webos_accounting.event_line l WHERE l.event=f.posted AND l.amount>0),
+        'event',f.posted,'corrects',f.corrects,'accountingRevision',received.item::text||'.'||received.ordinal::text,
+        'issue',retry.reason,'reversedBy',v.actor,'reversalReason',v.reason,'reversedAt',v.approved_at,
+        'reversalEvent',v.posted,'reversalRevision',undone.item::text||'.'||undone.ordinal::text)
+        ORDER BY f.approved_at,f.approval),'[]')
+    FROM webos_cap_table.funding f JOIN webos_accounting.route r USING(route)
+    JOIN webos_teams.project p ON (p.business,p.project)=(r.business,r.source_project)
+    JOIN webos_exchange.file_revision sf ON sf.revision=f.source
+    JOIN webos_accounting.event cash ON cash.event=f.posted
+    LEFT JOIN webos_cap_table.funding_reversal v USING(approval)
+    LEFT JOIN webos_accounting.delivery received ON received.event=f.posted
+    LEFT JOIN webos_accounting.delivery undone ON undone.event=v.posted
+    LEFT JOIN webos_accounting.retry retry ON retry.event=f.posted
+    WHERE (p.business,p.owner_subject,p.item,r.source_book)=(team,entry.subject,entry.id,issuer_id)
+$$;
+
+CREATE FUNCTION webos_cap_table.manager_funding_history(team uuid,names text[],expected text,issuer_id text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE entry webos_files.current_entry;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    entry:=webos_cap_table.manager_entry(team,names,expected);
+    RETURN webos_cap_table.funding_history(team,entry,issuer_id);
+END
+$$;
+
+CREATE FUNCTION webos_cap_table.finance_history(team uuid,project_id uuid,issuer_id text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE entry webos_files.current_entry;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    entry:=webos_cap_table.issuer_access(team,project_id,issuer_id,'finance','read');
+    RETURN webos_cap_table.funding_history(team,entry,issuer_id);
+END
+$$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA webos_cap_table FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_cap_table.connect_accounting(uuid,text[],text,text,text[],text,text,text,text,text),
+    webos_cap_table.accounting_options(uuid,text[],text,text,text[],text),
+    webos_cap_table.approve_funding(uuid,text[],text,text,text,uuid,text,date),
+    webos_cap_table.reverse_funding(uuid,text[],text,text,uuid,uuid,date,text),
+    webos_cap_table.manager_funding_history(uuid,text[],text,text),webos_cap_table.finance_history(uuid,uuid,text) TO :"files_role";
+COMMIT;

@@ -6,6 +6,8 @@ A .captable file holds the project’s company backups, native transaction journ
 
 The native document loads the viewer’s project-frame-storage.js before its modules. The host mountFramedJsonProject gives that document private in-memory Web Storage and disables native IndexedDB.
 
+The signed-in gateway rebuilds the editable backup and ordered native journal from PostgreSQL. The **Issuer access** panel uses current WebOS membership and project grants to scope each reader to an issuer or their specific holder. The owner records financing approvals and corrections from an accepted revision. The existing Accounting outbox delivers their journals. [Storage and financing model](server/README.md)
+
 ## Physical phone replay
 
 1. Open Cap Table from Office, add two test stakeholders, then issue common shares to one of them. Open Cap table and check the outstanding shares and ownership.

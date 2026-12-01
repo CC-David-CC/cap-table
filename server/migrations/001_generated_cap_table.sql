@@ -373,6 +373,8 @@ BEGIN
             OR CASE WHEN jsonb_typeof(s->'quantity')='number' THEN (s->'quantity')::numeric NOT BETWEEN 1 AND 9007199254740991
                 OR (s->'quantity')::numeric<>trunc((s->'quantity')::numeric) ELSE true END
             OR CASE WHEN jsonb_typeof(s->'pricePerShare')='number' THEN (s->'pricePerShare')::numeric<0 ELSE true END
+            OR s?'cashInvested' AND CASE WHEN jsonb_typeof(s->'cashInvested')='number'
+                THEN (s->'cashInvested')::numeric<0 ELSE true END
             OR NOT EXISTS(SELECT FROM jsonb_array_elements(b.backup->'classes') c WHERE c->'id'=s->'classId')
             OR coalesce(s->>'date','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
             OR NOT pg_input_is_valid(s->>'date','date')
