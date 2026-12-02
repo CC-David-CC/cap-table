@@ -9,14 +9,16 @@ from uuid import uuid4
 import psycopg
 
 
-def verify(database, fixture, accepted):
-    if database not in ("webos_qa_lantern_financing_verified01", "webos_qa_retired_business01"):
+def verify(database, fixture, accepted, *, cleanup=False):
+    allowed=("webos_qa_retired_cap_table_package01",) if cleanup else (
+        "webos_qa_lantern_financing_verified01", "webos_qa_retired_business01")
+    if database not in allowed:
         raise ValueError("Use the isolated Lantern financing restore")
     checks = []
     with psycopg.connect(dbname=database) as db:
         db.execute("SET LOCAL statement_timeout='40s'")
-        db.execute("INSERT INTO webos_files.released_app VALUES('cap-table')")
-        db.execute("INSERT INTO webos_teams.registered_access VALUES(true)")
+        db.execute("INSERT INTO webos_files.released_app VALUES('cap-table') ON CONFLICT DO NOTHING")
+        db.execute("INSERT INTO webos_teams.registered_access VALUES(true) ON CONFLICT DO NOTHING")
         epochs = db.execute("SELECT t.epoch,a.epoch FROM webos_files.tree_authority t "
                             "CROSS JOIN webos_files.admission_authority a").fetchone()
 
@@ -95,13 +97,25 @@ def verify(database, fixture, accepted):
         due = one("UPDATE webos_credit.account_lifetime SET paid_through="
                   "floor(extract(epoch FROM clock_timestamp()))-60 WHERE subject=%s RETURNING paid_through", manager[0])
         db.execute("SET LOCAL ROLE webos_live_renewal")
+        assert db.execute("SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user").fetchone() == (False, False)
         outcome = one("SELECT webos_credit.process_due(%s,%s)", manager[0], due)
         db.execute("RESET ROLE")
         check("The restricted worker retires only the exhausted owner", outcome == "retiring")
         with signed(manager, ready=False):
             deny("The old owner session cannot open the project after retirement",
                  lambda: one("SELECT body FROM webos_cap_table.open_project(%s,%s)", item, token))
-        db.execute("DELETE FROM webos_files.app_project WHERE (subject,id)=(%s,%s)", (manager[0], item))
+        if cleanup:
+            db.execute("SET LOCAL ROLE webos_live_renewal")
+            result=one("SELECT webos_credit.purge_retired_files(%s)",manager[0])
+            db.execute("RESET ROLE")
+            check("The captured Lantern projects complete retirement without deferrals",result['deferred']==0)
+            check("The conflicting Lantern draft is gone from the catalog and the domain relations",not one('''
+                  SELECT EXISTS(SELECT FROM webos_files.item WHERE (subject,id)=(%s,%s))''',
+                  manager[0],fixture['draftReceipt']['id']))
+            check("The retired owner's Cap Table listing is gone",not one('''
+                  SELECT EXISTS(SELECT FROM webos_files.app_project WHERE (subject,id)=(%s,%s))''',manager[0],item))
+        else:
+            db.execute("DELETE FROM webos_files.app_project WHERE (subject,id)=(%s,%s)", (manager[0], item))
         with signed(finance):
             check("Existing finance projection and signed posting history survive retirement and removal of the catalog entry",
                   listing("finance") and issuer_read("finance") == finance_view and funding() == history)
@@ -123,5 +137,6 @@ def verify(database, fixture, accepted):
         with signed(finance):
             check("Removing the grant removes the archived listing", not listing("finance"))
             deny("Removing the grant refuses another history read", funding)
+        db.execute("SET CONSTRAINTS ALL IMMEDIATE")
         db.rollback()
     print(json.dumps({"count": len(checks), "checks": checks}), flush=True)

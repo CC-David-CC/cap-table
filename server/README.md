@@ -23,3 +23,7 @@ Finance reviewers see issuer certificates and the related approval receipts. Inv
 Migration 004 exposes the existing normalized Cap Table codec in the signed-in app catalog. The owner and item identify the catalog entry. An accepted revision identifies its reconstructed issuer records and journal. Each issuer and attachment keeps its existing identity and scope.
 
 Issuer grants and financing events use the existing business and project identities. A manager selects the current accepted Cap Table and Accounting revisions. Either can be a direct project or a named Files item. The two entry points share the same exact financing validation, approval, reversal, reference deduplication and outbox. The runtime role cannot query the underlying metadata projection or issuer tables directly.
+
+## Account retirement
+
+Storage 049 lets the retirement worker detach a named Files listing while an accepted financing receipt still uses its business binding. Cap Table migration 007 archives the current edition for existing eligible issuer scopes. Financing approvals and reversals separately hold their exact source editions through their immutable Files references. Cleanup trims journal and attachment periods to the surviving editions, deletes nodes unreachable from those editions and removes unused financing routes. Current membership and issuer/holder grants still control the read projections. [Restricted-role replay](tests/native.py) · [Lantern retirement](tests/retired_issuers.py)

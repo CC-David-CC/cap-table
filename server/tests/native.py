@@ -11,16 +11,26 @@ from uuid import uuid4
 import psycopg
 
 
-def replay(database, starter, reference, original, accounting, *, catalog=False, registered=False):
-    release_restore = registered and database in ('webos_qa_lantern_financing_verified01', 'webos_qa_retired_business01')
+def replay(database, starter, reference, original, accounting, *, catalog=False, registered=False,
+           retirement=False, migrations=()):
+    retirement_restore=database in ('webos_qa_retired_contract_editions_package01','webos_qa_retired_cap_table_package01')
+    release_restore = registered and (retirement_restore or database in (
+        'webos_qa_lantern_financing_verified01', 'webos_qa_retired_business01'))
     if not (database.startswith('webos_qa_cap_table') or release_restore):
         raise ValueError('Use an isolated Cap Table database')
+    if (retirement and not (retirement_restore and registered)) or (migrations and not retirement):
+        raise ValueError('Use the isolated retirement restore for cleanup')
     checks=[]
     items={}
     subject=None
     with psycopg.connect(dbname=database) as db:
         sql=db.execute
         sql("SET LOCAL statement_timeout='65s'")
+        if migrations:
+            sql('SET LOCAL ROLE webos_live_migrator')
+            for migration in migrations:
+                sql(migration)
+            sql('RESET ROLE')
         epochs=sql('SELECT t.epoch::text,a.epoch::text FROM webos_files.tree_authority t '
                    'CROSS JOIN webos_files.admission_authority a').fetchone()
 
@@ -98,11 +108,12 @@ def replay(database, starter, reference, original, accounting, *, catalog=False,
         outsider=account('cap-table')
         path='Route financing.captable'
         if registered:
-            with session(ordinary):
-                reject('Cap Table is restricted before registered release','42501',
-                       lambda:sql('SELECT * FROM webos_cap_table.list_projects(NULL)'))
-            sql("INSERT INTO webos_files.released_app VALUES ('cap-table'),('accounting')")
-            sql('INSERT INTO webos_teams.registered_access VALUES (true)')
+            if not sql("SELECT 1 FROM webos_files.released_app WHERE app='cap-table'").fetchone():
+                with session(ordinary):
+                    reject('Cap Table is restricted before registered release','42501',
+                           lambda:sql('SELECT * FROM webos_cap_table.list_projects(NULL)'))
+            sql("INSERT INTO webos_files.released_app VALUES ('cap-table'),('accounting') ON CONFLICT DO NOTHING")
+            sql('INSERT INTO webos_teams.registered_access VALUES (true) ON CONFLICT DO NOTHING')
 
         def entry(doc,predicate):
             return next(row for row in doc['ledger'] if predicate(row[0]))
@@ -331,9 +342,9 @@ def replay(database, starter, reference, original, accounting, *, catalog=False,
             certificate_id=certificate['id']
             approval_key=uuid4()
 
-            def connect(edition=paper,source_path=path,bank=cash):
+            def connect(edition=paper,source_path=path,bank=cash,destination=None):
                 return command('connect_accounting',business,*source(source_path,edition),issuer,
-                               *source(accounting_path,accounting_first),'@primary',bank,equity,'Route Statement')
+                               *source(accounting_path,destination or accounting_first),'@primary',bank,equity,'Route Statement')
 
             def approve(edition,key=approval_key,cert=certificate_id,bank_reference='ROUTE-12',settled_day=cash_day):
                 return command('approve_funding',business,*source(path,edition),issuer,cert,key,bank_reference,settled_day)
@@ -434,5 +445,99 @@ def replay(database, starter, reference, original, accounting, *, catalog=False,
                 'SELECT f.corrects::text,p.required::text FROM webos_cap_table.funding f '
                 'JOIN webos_accounting.prerequisite p ON p.event=f.posted WHERE f.posted=%s',
                 (replacement['event'],)).fetchone()==(str(approval_key),reversed_receipt['event']))
+            if retirement:
+                with session(finance):
+                    accepted_history=finance_history()
+                with session(owner):
+                    unused=deepcopy(attached)
+                    unused['projectId']=str(uuid4())
+                    unused_name='Unused capital route.captable'
+                    unused_project=save(unused_name,unused)
+                    unused_route=connect(unused_project,unused_name,destination=ending)
+                    draft_doc=deepcopy(bad)
+                    tag='Private cap table draft '+uuid4().hex
+                    draft_doc['draftNote']=tag
+                    private_original=tag.encode()
+                    draft_attachment=f'captable-attachments/{issuer}/{certificate_id}/unsubmitted.txt'
+                    draft_doc['backup']['securities'][-1]['attachments'].append(dict(id='unsubmitted',
+                        name='Unsubmitted.txt',path=draft_attachment,size=len(private_original),addedAt=1799409600000))
+                    _,draft_mirror=securities(draft_doc)
+                    draft_mirror[1]=pack(draft_doc['backup']['securities'])
+                    draft_doc['files'][draft_attachment]=base64.b64encode(private_original).decode()
+                    draft=save(path,draft_doc,corrected)
+                    if catalog:
+                        archived_edition=save(path,bad,draft)
+                    else:
+                        # The accounting route still needs its named Files
+                        # item even when the last grant is withdrawn.
+                        share(finance,'finance',active=False,accepted=draft)
+                    reject('Files role cannot call the private Cap Table deleter','42501',lambda:sql(
+                        'SELECT webos_cap_table.purge_private_project(%s,%s)',(owner[0],paper[0])))
+
+                retained=[fixed,corrected]+([archived_edition] if catalog else [])
+                expected={row[1]:sql('SELECT webos_files.revision_bytes(%s,%s,%s)',
+                                     (owner[0],*row[:2])).fetchone()[0] for row in retained}
+                charge=str(uuid4())
+                sql('SELECT webos_credit.finish_signup(%s)',(owner[0],))
+                sql("SELECT webos_ledger.reserve_charge(%s,%s,9801,'Synthetic prior service')",(charge,owner[0]))
+                sql("SELECT webos_ledger.finish_charge(%s,%s,'posted')",(charge,owner[0]))
+                due, = sql('UPDATE webos_credit.account_lifetime SET paid_through='
+                           'floor(extract(epoch FROM clock_timestamp()))-60 WHERE subject=%s RETURNING paid_through',
+                           (owner[0],)).fetchone()
+
+                def maintenance(statement,*args):
+                    with db.transaction():
+                        sql('SET LOCAL ROLE webos_live_renewal')
+                        assert sql('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user').fetchone()==(False,False)
+                        result, = sql(statement,args).fetchone()
+                        sql('RESET ROLE')
+                        return result
+
+                retire='SELECT webos_credit.process_due(%s,%s)'
+                with db.transaction(force_rollback=True):
+                    sql('DELETE FROM webos_accounting.delivery WHERE event=%s',(replacement['event'],))
+                    check('A pending capital delivery prevents the Accounting owner from retiring',
+                          maintenance(retire,owner[0],due)=='deferred')
+                check('The restricted renewal worker retires the owner after delivery',
+                      maintenance(retire,owner[0],due)=='retiring')
+                sweep='SELECT webos_credit.purge_retired_files(%s)'
+                result=maintenance(sweep,owner[0])
+                check('Both qualified app stores complete the owner sweep with no deferred project',result['deferred']==0)
+                repeated=maintenance(sweep,owner[0])
+                check('Repeating the sweep does not delete another project or blob',
+                      (repeated['content'],repeated['removed'])==(0,0))
+                check('The unused capital route, chart mappings, origin and private project are released',not sql('''
+                    SELECT 1 FROM webos_files.item WHERE (subject,id)=(%s,%s)
+                    UNION ALL SELECT 1 FROM webos_accounting.route WHERE route=%s
+                    UNION ALL SELECT 1 FROM webos_accounting.account_mapping WHERE route=%s
+                    UNION ALL SELECT 1 FROM webos_cap_table.financing_origin WHERE (owner_subject,item)=(%s,%s)''',
+                    (owner[0],unused_project[0],unused_route,unused_route,owner[0],unused_project[0])).fetchone())
+                check('The signed route and business binding survive removal of the owner location',sql('''
+                    SELECT r.source_project FROM webos_accounting.route r JOIN webos_teams.project p
+                       ON (p.business,p.project)=(r.business,r.source_project) WHERE r.route=%s
+                       AND NOT EXISTS(SELECT FROM webos_files.location l WHERE (l.subject,l.id)=(p.owner_subject,p.item))
+                       AND NOT EXISTS(SELECT FROM webos_files.app_project a WHERE (a.subject,a.id)=(p.owner_subject,p.item))''',
+                    (route_id,)).fetchone()==(target,))
+                check('Only signed and explicitly archived Cap Table editions remain',sql(
+                    'SELECT ordinal FROM webos_cap_table.edition WHERE (subject,item)=(%s,%s) ORDER BY ordinal',
+                    (owner[0],paper[0])).fetchall()==[(n,) for n in sorted(expected)])
+                for ordinal,raw in expected.items():
+                    assert sql('SELECT webos_files.revision_bytes(%s,%s,%s)',(owner[0],paper[0],ordinal)).fetchone()==(raw,)
+                checks.append('Retained Cap Table exports, including original attachments and journal slices, match byte for byte')
+                check('The private draft node and original are absent',not sql('''
+                    SELECT 1 FROM webos_cap_table.node WHERE (subject,item,primitive)=(%s,%s,%s)
+                    UNION ALL SELECT 1 FROM webos_files.content WHERE digest=%s''',
+                    (owner[0],paper[0],json.dumps(tag),sha256(private_original).hexdigest())).fetchone())
+                with session(finance):
+                    if catalog:
+                        check('The active finance grant still sees the same signed approvals and reversal',
+                              finance_history()==accepted_history and view('finance')['revision']==ref(archived_edition))
+                    else:
+                        reject('The revoked finance grant cannot reopen a named retained project','42501',finance_history)
+                if not catalog:
+                    check('The binding preserved for Accounting did not create an issuer archive',not sql(
+                        'SELECT FROM webos_teams.retired_project WHERE (business,project)=(%s,%s)',
+                        (business,target)).fetchone())
+                sql('SET CONSTRAINTS ALL IMMEDIATE')
         db.rollback()
     return {'count':len(checks),'checks':checks}
