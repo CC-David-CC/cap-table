@@ -12,7 +12,7 @@ import psycopg
 
 
 def replay(database, starter, reference, original, accounting, *, catalog=False, registered=False):
-    release_restore = registered and database == 'webos_qa_lantern_financing_verified01'
+    release_restore = registered and database in ('webos_qa_lantern_financing_verified01', 'webos_qa_retired_business01')
     if not (database.startswith('webos_qa_cap_table') or release_restore):
         raise ValueError('Use an isolated Cap Table database')
     checks=[]
