@@ -1,6 +1,6 @@
 # Cap Table project storage
 
-My files owns the project identity, location, access and accepted revision. Cap Table generates the portable `.captable` document from PostgreSQL. A save validates both the issuer records and native journal against the accepted revision. The Files transaction commits both together.
+The WebOS storage service owns the project identity, access and accepted revision. Named files keep their location in My files. Cap Table generates the portable `.captable` document from PostgreSQL. A save validates both the issuer records and native journal against the accepted revision. The storage transaction commits both together.
 
 | Relation | Key and independent facts |
 | --- | --- |
@@ -18,3 +18,8 @@ My files owns the project identity, location, access and accepted revision. Cap 
 The codec checks ordered issuer IDs, current holder and class links, exact issued share quantities and audit matches. It validates the audit SHA-256 and the native split-collection checksum. It regenerates the portable arrays only when opening or exporting. Native browser audit decisions carry document history. The issuer's separate signed business approvals use WebOS identity and grants.
 
 Finance reviewers see issuer certificates and the related approval receipts. Investor and employee readers see securities only for their assigned holders. Managers retain the full project through My files and control the grants. Only the project owner acting as business manager approves financing. A primary share issue commits its signed approval and an existing Accounting outbox event together. The mapped cash and equity accounts must match the issuer currency. The bank statement supplies the actual receipt date and reference. A change to the approved monetary basis requires a linked reversal. A replacement entry waits for that reversal and points to the earlier approval. The accounting receipt carries the accepted destination revision.
+# Direct projects and financing destinations
+
+Migration 004 exposes the existing normalized Cap Table codec in the signed-in app catalog. The owner and item identify the catalog entry. An accepted revision identifies its reconstructed issuer records and journal. Each issuer and attachment keeps its existing identity and scope.
+
+Issuer grants and financing events use the existing business and project identities. A manager selects the current accepted Cap Table and Accounting revisions. Either can be a direct project or a named Files item. The two entry points share the same exact financing validation, approval, reversal, reference deduplication and outbox. The runtime role cannot query the underlying metadata projection or issuer tables directly.

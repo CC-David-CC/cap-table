@@ -11,10 +11,12 @@ from uuid import uuid4
 import psycopg
 
 
-def replay(database, starter, reference, original, accounting):
+def replay(database, starter, reference, original, accounting, *, catalog=False):
     if not database.startswith('webos_qa_cap_table'):
         raise ValueError('Use an isolated Cap Table database')
     checks=[]
+    items={}
+    subject=None
     with psycopg.connect(dbname=database) as db:
         sql=db.execute
         sql("SET LOCAL statement_timeout='65s'")
@@ -39,6 +41,8 @@ def replay(database, starter, reference, original, accounting):
 
         @contextmanager
         def session(identity):
+            nonlocal subject
+            subject=identity[0]
             with db.transaction():
                 sql('SET LOCAL ROLE webos_live_files')
                 assert sql('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user').fetchone()==(False,False)
@@ -52,13 +56,28 @@ def replay(database, starter, reference, original, accounting):
         def ref(row):
             return f'{row[0]}.{row[1]}'
 
+        def scope(path):
+            return 'webos_accounting' if path.endswith('.accountingbook') else 'webos_cap_table'
+
+        def normalized(path,row):
+            item,title,token,digest,size=row[:5]
+            assert title==path and token.startswith(f'{item}.')
+            items[subject,path]=item
+            return item,int(token.split('.')[1]),digest,size
+
         def save(path,document,prior=None):
             body=json.dumps(document,ensure_ascii=False).encode()
+            if catalog:
+                statement=f'SELECT * FROM {scope(path)}.save_project(%s,%s,%s,%s)'
+                return normalized(path,sql(statement,(prior[0] if prior else uuid4(),path,ref(prior) if prior else None,body)).fetchone())
             return sql('SELECT * FROM webos_files.accept_transfer(%s,%s,%s,%s,%s)',
                        ([path],prior[2] if prior else None,body,sha256(body).hexdigest(),ref(prior) if prior else None)).fetchone()
 
         def opened(path,row):
-            binary,=sql('SELECT webos_files.open_generated(%s,%s,%s)',([path],row[0],row[1])).fetchone()
+            if catalog:
+                binary=sql(f'SELECT * FROM {scope(path)}.open_project(%s,%s)',(row[0],ref(row))).fetchone()[5]
+            else:
+                binary,=sql('SELECT webos_files.open_generated(%s,%s,%s)',([path],row[0],row[1])).fetchone()
             assert row[2]==sha256(binary).hexdigest() and row[3]==len(binary)
             return json.loads(binary)
 
@@ -110,6 +129,12 @@ def replay(database, starter, reference, original, accounting):
         with session(owner):
             first=save(path,starter)
             check('The independent ZIP starter reconstructs exactly',opened(path,first)==starter)
+            if catalog:
+                check('The accepted revision is listed in the Cap Table catalog',
+                      any(r[2]==ref(first) for r in sql('SELECT * FROM webos_cap_table.list_projects(NULL)').fetchall()))
+                reject('Catalog save has no named Files location','WF404',lambda:sql('SELECT webos_files.file_info(%s)',([path],)))
+                reject('Catalog metadata projection is private','42501',lambda:sql(
+                       'SELECT webos_cap_table.catalog_entry(%s,%s,%s)',(owner[0],first[0],'cap-table/1-json-1')))
             closed=save(path,reference,first)
             check('The issued shares and every original journal entry round trip exactly',opened(path,closed)==reference)
             reject('A stale revision cannot undo the accepted share issue','WF409',lambda:save(path,starter,first))
@@ -191,7 +216,14 @@ def replay(database, starter, reference, original, accounting):
             reject('An ordinary account cannot import a project for the restricted app','42501',
                    lambda:save('Unenrolled.captable',starter))
         with session(outsider):
-            reject('A known accepted Files revision gives another account no access','WF409',lambda:opened(path,paper))
+            reject('A known accepted revision gives another account no access','WF404' if catalog else 'WF409',lambda:opened(path,paper))
+
+        def source(path,accepted):
+            return (None,accepted[0],ref(accepted)) if catalog else ([path],ref(accepted))
+
+        def command(name,*args):
+            placeholders=','.join(['%s']*len(args))
+            return sql(f'SELECT webos_cap_table.{name}({placeholders})',args).fetchone()[0]
 
         with session(owner):
             check('A fresh signed transaction reopens the issued shares and authorization',opened(path,paper)==attached)
@@ -218,8 +250,7 @@ def replay(database, starter, reference, original, accounting):
             holder_a,holder_b=(p['id'] for p in reference['backup']['stakeholders'])
 
             def share(role,scope,holder='',active=True,accepted=paper):
-                return sql('SELECT webos_cap_table.share_issuer(%s,%s,%s,%s,%s,%s,%s,%s)',
-                     (business,[path],ref(accepted),role[0],issuer,scope,holder,active)).fetchone()[0]
+                return command('share_issuer',business,*source(path,accepted),role[0],issuer,scope,holder,active)
 
             def my_roles():
                 return sql('SELECT webos_cap_table.my_issuer_roles()').fetchone()[0]
@@ -241,7 +272,7 @@ def replay(database, starter, reference, original, accounting):
                 target=share(finance,'finance')
                 check('Investor and employee grants bind the same approved project',
                     share(investor,'investor',holder_b)==share(employee,'employee',holder_a)==target)
-                options=sql('SELECT webos_cap_table.issuer_options(%s,%s,%s)',(business,[path],ref(paper))).fetchone()[0]
+                options=command('issuer_options',business,*source(path,paper))
                 check('The manager sees issuer and holder choices with three distinct grant scopes',
                     [i['id'] for i in options['issuers']]==[issuer] and len(options['grants'])==3)
             with session(finance):
@@ -249,7 +280,7 @@ def replay(database, starter, reference, original, accounting):
                 check('The finance account sees both share certificates with prices and the accepted revision',
                     data['revision']==ref(paper) and [row['unitPrice'] for row in data['securities']]==[0,10]
                     and set(data)=={'name','currency','revision','securities'})
-                reject('A role-only grant cannot read the owner’s backup or attachment blobs','WF409',
+                reject('A role-only grant cannot read the owner’s backup or attachment blobs','WF404' if catalog else 'WF409',
                     lambda:opened(path,paper))
             with session(investor):
                 data=view('investor')
@@ -288,27 +319,34 @@ def replay(database, starter, reference, original, accounting):
             approval_key=uuid4()
 
             def connect(edition=paper,source_path=path,bank=cash):
-                return sql("SELECT webos_cap_table.connect_accounting(%s,%s,%s,%s,%s,%s,'@primary',%s,%s,'Route Statement')",
-                    (business,[source_path],ref(edition),issuer,[accounting_path],ref(accounting_first),bank,equity)).fetchone()[0]
+                return command('connect_accounting',business,*source(source_path,edition),issuer,
+                               *source(accounting_path,accounting_first),'@primary',bank,equity,'Route Statement')
 
             def approve(edition,key=approval_key,cert=certificate_id,bank_reference='ROUTE-12',settled_day=cash_day):
-                return sql('SELECT webos_cap_table.approve_funding(%s,%s,%s,%s,%s,%s,%s,%s)',
-                    (business,[path],ref(edition),issuer,cert,key,bank_reference,settled_day)).fetchone()[0]
+                return command('approve_funding',business,*source(path,edition),issuer,cert,key,bank_reference,settled_day)
 
             def finance_history():
                 return sql('SELECT webos_cap_table.finance_history(%s,%s,%s)',(business,target,issuer)).fetchone()[0]
 
             def current_file(name):
+                if catalog:
+                    row=sql(f'SELECT * FROM {scope(name)}.open_project(%s,NULL)',(items[subject,name],)).fetchone()
+                    return normalized(name,row)
                 return sql('SELECT id,ordinal,digest,size FROM webos_files.file_info(%s)',([name],)).fetchone()
 
             with session(owner):
                 accounting_first=save(accounting_path,accounting)
-                books=sql('SELECT webos_cap_table.accounting_options(%s,%s,%s,%s,%s,%s)',
-                    (business,[path],ref(paper),issuer,[accounting_path],ref(accounting_first))).fetchone()[0]
+                books=command('accounting_options',business,*source(path,paper),issuer,*source(accounting_path,accounting_first))
                 check('The manager sees only matching Accounting books and permitted cash and equity accounts',
                       len(books)==1 and books[0]['id']=='@primary' and
                       {r['type'] for r in books[0]['accounts']}=={'bank','equity'})
                 reject('Accounting must map distinct bank and share capital accounts','22023',lambda:connect(bank=equity))
+                if catalog:
+                    reject('A foreign Accounting catalog identifier is refused','WF404',lambda:
+                           command('accounting_options',business,*source(path,paper),issuer,None,uuid4(),ref(accounting_first)))
+                    reject('A stale Accounting catalog revision is refused','WF409',lambda:
+                           command('accounting_options',business,*source(path,paper),issuer,None,accounting_first[0],
+                                   f'{accounting_first[0]}.2'))
                 route_id=connect()
                 check('The financing route can be repeated only with the same issuer and accounts',connect()==route_id)
                 reject('An exported duplicate cannot become a second posting origin in the business',
@@ -356,8 +394,8 @@ def replay(database, starter, reference, original, accounting):
             with session(owner):
                 correction=uuid4()
                 def reverse(key=correction):
-                    return sql('SELECT webos_cap_table.reverse_funding(%s,%s,%s,%s,%s,%s,%s,%s)',
-                        (business,[path],ref(fixed),issuer,approval_key,key,'2027-01-10','Reverse the original subscription')).fetchone()[0]
+                    return command('reverse_funding',business,*source(path,fixed),issuer,approval_key,key,
+                                   '2027-01-10','Reverse the original subscription')
                 reversed_receipt=reverse()
                 check('A linked reversal is idempotent',reverse()==reversed_receipt)
                 reject('The same approval cannot be reversed twice','WF409',lambda:reverse(uuid4()))

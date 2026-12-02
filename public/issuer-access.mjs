@@ -33,7 +33,7 @@ function money(currency, hundredths) {
   return currency + ' ' + whole.toLocaleString('en') + (currency === 'JPY' ? '' : '.' + String(fraction).padStart(2,'0'));
 }
 
-export function installIssuerAccess(studio, context, signal) {
+export function installIssuerAccess(studio, context, signal, accountingStore) {
   const launch = element('button', 'Issuer access');
   launch.type = 'button';
   studio.element.querySelector('.binary-studio-tools').append(launch);
@@ -107,8 +107,9 @@ export function installIssuerAccess(studio, context, signal) {
 
     function savedProject() {
       const file = studio.inspect();
-      if (!managed || file.dirty || !file.path || !file.acceptedRevision) return null;
-      return {business:managed,path:file.path,revision:file.acceptedRevision};
+      if (!managed || file.dirty || !(file.project || file.path) || !file.acceptedRevision) return null;
+      const target = file.project ? {item:file.project} : {path:file.path};
+      return {business:managed,...target,revision:file.acceptedRevision};
     }
 
     function approvalsList(approvals, reverse) {
@@ -232,11 +233,32 @@ export function installIssuerAccess(studio, context, signal) {
     async function financing(container,file,certificates) {
       const pane = element('section'), details = element('div');
       const destination = input('destination','text',255);
-      pane.append(element('h3','Financing'),form('Load Accounting accounts',[field('Accounting file in My files',destination)],async () => {
-        const name = destination.value.trim();
-        const {acceptedRevision} = await context.files.version(name);
+      destination.required = false;
+      const savedBooks = select('accounting-project',[{id:'',name:'Choose a saved project'}]);
+      const editions = new Map();
+      let after = null;
+      const load = button('List Accounting projects',async () => {
+        const result = await accountingStore.list(context.files,after);
         current();
-        const binding = {destination:name,destinationRevision:acceptedRevision};
+        for (const row of result.projects) {
+          editions.set(row.id,row.acceptedRevision);
+          savedBooks.add(new Option(row.title,row.id));
+        }
+        after = result.next;
+        load.hidden = after === null;
+        load.textContent = 'More Accounting projects';
+        if (!editions.size) status.textContent = 'No saved Accounting projects.';
+      });
+      savedBooks.onchange = () => {destination.value = '';details.replaceChildren();};
+      destination.oninput = () => {savedBooks.value = '';details.replaceChildren();};
+      pane.append(element('h3','Financing'),form('Load Accounting accounts',[
+        field('Saved Accounting project',savedBooks),load,field('Accounting file in My files',destination)],async () => {
+        const name = destination.value.trim();
+        const project = savedBooks.value;
+        if (!project && !name) throw Error('Choose a saved Accounting project or file.');
+        const binding = project ? {destinationProject:project,destinationRevision:editions.get(project)}
+          : {destination:name,destinationRevision:(await context.files.version(name)).acceptedRevision};
+        current();
         const {books} = await request('accounting-options',{...file,...binding});
         details.replaceChildren();
         if (!books.length) { details.append(element('p','Choose an Accounting book in the issuer’s currency.')); return; }
