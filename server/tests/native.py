@@ -11,8 +11,9 @@ from uuid import uuid4
 import psycopg
 
 
-def replay(database, starter, reference, original, accounting, *, catalog=False):
-    if not database.startswith('webos_qa_cap_table'):
+def replay(database, starter, reference, original, accounting, *, catalog=False, registered=False):
+    release_restore = registered and database == 'webos_qa_lantern_financing_verified01'
+    if not (database.startswith('webos_qa_cap_table') or release_restore):
         raise ValueError('Use an isolated Cap Table database')
     checks=[]
     items={}
@@ -34,9 +35,10 @@ def replay(database, starter, reference, original, accounting, *, catalog=False)
                 (subject,'qacap'+uuid4().hex[:12],'unusable'))
             sql('INSERT INTO webos_identity.registered_session VALUES(%s,%s,%s,0,%s,%s,%s)',
                 (secrets.token_urlsafe(32),sid,subject,int(time.time())+1600,x,y))
-            sql('INSERT INTO webos_teams.enrolled VALUES(%s)',(subject,))
-            for app in previews:
-                sql('INSERT INTO webos_files.app_preview VALUES(%s,%s)',(app,subject))
+            if not registered:
+                sql('INSERT INTO webos_teams.enrolled VALUES(%s)',(subject,))
+                for app in previews:
+                    sql('INSERT INTO webos_files.app_preview VALUES(%s,%s)',(app,subject))
             return subject,sid,x,y,*epochs
 
         @contextmanager
@@ -95,6 +97,12 @@ def replay(database, starter, reference, original, accounting, *, catalog=False)
         ordinary=account()
         outsider=account('cap-table')
         path='Route financing.captable'
+        if registered:
+            with session(ordinary):
+                reject('Cap Table is restricted before registered release','42501',
+                       lambda:sql('SELECT * FROM webos_cap_table.list_projects(NULL)'))
+            sql("INSERT INTO webos_files.released_app VALUES ('cap-table'),('accounting')")
+            sql('INSERT INTO webos_teams.registered_access VALUES (true)')
 
         def entry(doc,predicate):
             return next(row for row in doc['ledger'] if predicate(row[0]))
@@ -213,8 +221,13 @@ def replay(database, starter, reference, original, accounting, *, catalog=False)
             reject('The Files runtime role cannot read underlying share or audit nodes','42501',lambda:sql('SELECT * FROM webos_cap_table.node'))
 
         with session(ordinary):
-            reject('An ordinary account cannot import a project for the restricted app','42501',
-                   lambda:save('Unenrolled.captable',starter))
+            if registered:
+                working=save('Ordinary financing.captable',starter)
+                check('An ordinary registered account can reopen its own book',
+                      opened('Ordinary financing.captable',working)==starter)
+            else:
+                reject('An ordinary account cannot import a project for the restricted app','42501',
+                       lambda:save('Unenrolled.captable',starter))
         with session(outsider):
             reject('A known accepted revision gives another account no access','WF404' if catalog else 'WF409',lambda:opened(path,paper))
 
