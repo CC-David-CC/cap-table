@@ -177,8 +177,8 @@ export function installIssuerAccess(studio, context, signal, accountingStore) {
       const account = input('viewer','text',41);
       management.append(element('h3','Manage issuer access'),field('Business',table),field('WebOS account ID',account),
         button('Add business member', async () => {
-          await request('team-member',{business:managed,worker:account.value.trim(),active:true});
-          status.textContent = 'Membership confirmed.';
+          const membership=await request('team-member',{business:managed,worker:account.value.trim(),active:true});
+          status.textContent = membership.invited ? 'Invitation sent. The worker can accept in My businesses.' : 'Membership confirmed.';
         }),
         button('Remove business member', async () => {
           const worker = account.value.trim();
