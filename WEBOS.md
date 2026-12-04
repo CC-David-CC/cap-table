@@ -10,7 +10,7 @@ The signed-in gateway rebuilds the editable backup and ordered native journal fr
 
 ## Physical phone replay
 
-1. Open Cap Table from Office, add two test stakeholders, then issue common shares to one of them. Open Cap table and check the outstanding shares and ownership.
+1. Open Cap Table from Management → Finance & Sales, add two test stakeholders, then issue common shares to one of them. Open Cap table and check the outstanding shares and ownership.
 2. Save to My files as a .captable document. Sign in afresh, reopen it from Files and check the holders, share quantity and ownership. Edit a holder, save and reopen.
 3. With a pending edit try Save as at an occupied name and check both the edit and existing file survive.
 4. In Anon add a test stakeholder, save the temporary document and reopen it. Confirm that a fresh guest session has separate My files.

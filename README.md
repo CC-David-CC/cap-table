@@ -1,6 +1,6 @@
 # Cap Table for WebOS
 
-Open **Office → Cap Table** to record shareholders, share issues, options, funding rounds, and ownership changes. Review capitalization, dilution, and history in the browser.
+Open **Management → Finance & Sales → Cap Table** to record shareholders, share issues, options, funding rounds, and ownership changes. Review capitalization, dilution, and history in the browser.
 
 Signed-in users save and reopen projects in Cap Table. **Download** generates an editable `.captable` backup with its journals and attachments. Existing `.captable` files open from **My files**. Open **Settings → Companies** to add or switch issuers, review ownership by company, or download the company summary as CSV. Each issuer has its own currency and local calendar. Anon projects are temporary within the guest session.
 
