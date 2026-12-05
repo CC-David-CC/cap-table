@@ -79,6 +79,7 @@ const KNOWN_CODES = (() => {
 /** A stored or typed currency code, or USD when it isn't a currency. */
 export function normalizeCurrency(code) {
   const c = String(code ?? '').trim().toUpperCase();
+  if (c === 'XCC') return c;
   if (!/^[A-Z]{3}$/.test(c)) return DEFAULT_CURRENCY;
   // No list to check against (an older runtime): a well-formed code is taken
   // at its word rather than silently turned into dollars.
@@ -108,6 +109,7 @@ export function currencyCode() {
  * the disambiguating forms Intl uses in prose.
  */
 export function currencySymbol(code = currency) {
+  if (code === 'XCC') return 'CC';
   for (const display of ['narrowSymbol', 'symbol']) {
     try {
       const parts = new Intl.NumberFormat('en-US', {

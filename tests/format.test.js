@@ -166,6 +166,7 @@ describe('currency', () => {
   it('normalizes codes and refuses unusable ones', () => {
     expect(normalizeCurrency('eur')).toBe('EUR');
     expect(normalizeCurrency(' gbp ')).toBe('GBP');
+    expect(normalizeCurrency(' xcc ')).toBe('XCC');
     expect(normalizeCurrency('ZZZ')).toBe('USD');
     expect(normalizeCurrency('')).toBe('USD');
     expect(normalizeCurrency(null)).toBe('USD');
@@ -207,6 +208,7 @@ describe('currency', () => {
     expect(currencySymbol('USD')).toBe('$');
     expect(currencySymbol('GBP')).toBe('£');
     expect(currencySymbol('EUR')).toBe('€');
+    expect(currencySymbol('XCC')).toBe('CC');
   });
 
   it('leaves share counts and percentages alone', () => {
