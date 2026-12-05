@@ -5,7 +5,11 @@ from datetime import date
 import re
 from uuid import UUID
 
-from webos_storage.policy import Denied, exact, parts
+from aiohttp import web
+import psycopg
+from psycopg.types.json import Jsonb
+
+from webos_storage.policy import Denied, exact, integer, parts
 from webos_storage.team_projects import dispatch_project
 
 
@@ -31,6 +35,22 @@ PROJECT_FIELDS = {
     'project-open': ('project', 'expectedRevision'),
     'project-save': ('project', 'title', 'expectedRevision', 'data'),
 }
+JOINT_SOURCE = ('business', 'capItem', 'capRevision', 'contractItem', 'contractRevision', 'issuer')
+JOINT_FIELDS = {
+    'joint-list': (),
+    'joint-details': ('venture',),
+    'joint-pdf': ('venture',),
+    'joint-options': JOINT_SOURCE,
+    'joint-offer': ('venture', *JOINT_SOURCE, 'terms'),
+    'joint-sign': ('venture', 'digest'),
+    'joint-resolution': ('venture', 'distribution', 'title', 'amount'),
+    'joint-vote': ('venture', 'distribution', 'approve'),
+    'joint-attach': ('venture', 'holder', 'distribution', 'reference'),
+    'joint-owner-options': ('venture', 'project', 'revision'),
+    'joint-owner-link': ('venture', 'project', 'revision', 'mapping'),
+    'joint-owner-post': ('venture', 'reference'),
+}
+JOINT_READS = {'joint-list', 'joint-details', 'joint-pdf', 'joint-options', 'joint-owner-options'}
 
 
 def uuid(value):
@@ -115,10 +135,88 @@ def selector(request, path_field, item_field):
     return list(parts(request[path_field])), None
 
 
+def joint_value(request, field):
+    value = request[field]
+    if field == 'distribution' and value is None and request['operation'] == 'joint-attach':
+        return None
+    if field in ('venture', 'business', 'capItem', 'contractItem', 'distribution', 'project'):
+        return UUID(uuid(value))
+    if field in ('capRevision', 'contractRevision', 'revision'):
+        chosen = {'capRevision': 'capItem', 'contractRevision': 'contractItem', 'revision': 'project'}[field]
+        accepted = revision(value)
+        if accepted.split('.')[0] != request[chosen]:
+            raise Denied('Open the original accepted project revision')
+        return accepted
+    if field in ('digest', 'pdf'):
+        if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value):
+            return value
+        raise Denied('Choose the original signed charter')
+    if field == 'person':
+        if not isinstance(value, str) or not value.startswith('user:'):
+            raise Denied('Choose a named co-owner')
+        return 'user:' + uuid(value[5:])
+    if field == 'terms':
+        fields = ('contract', 'document', 'pdf', 'owners', 'approvalPercent', 'distributionAccount', 'expenseAccount')
+        exact(value, fields)
+        return Jsonb({name: joint_value(value, name) for name in fields})
+    if field == 'owners':
+        fields = ('person', 'certificate', 'votes')
+        if not isinstance(value, list) or not 2 <= len(value) <= 100:
+            raise Denied('Choose between two and one hundred named co-owners')
+        rows = []
+        for owner in value:
+            exact(owner, fields)
+            rows.append({name: joint_value(owner, name) for name in fields})
+        return rows
+    if field == 'mapping':
+        fields = ('book', 'wallet', 'investment', 'income', 'expense')
+        exact(value, fields)
+        return Jsonb({name: (value[name] if name == 'book' and value[name] == '@primary' else key(value[name]))
+                      for name in fields})
+    if field == 'approvalPercent':
+        return integer(value, 1, 100)
+    if field == 'votes':
+        return integer(value, 1, 1_000_000)
+    if field == 'amount':
+        return integer(value, 1, 90_071_992_547_409)
+    if field == 'approve':
+        if type(value) is not bool:
+            raise Denied('Choose approval or rejection')
+        return value
+    if field == 'title':
+        return text(value, 120)
+    if field == 'reference':
+        if isinstance(value, str) and re.fullmatch(r'transfer:[a-f0-9]{64}', value):
+            return value
+        raise Denied('Paste the signed transfer reference from Ledger')
+    return key(value)
+
+
+def joint_request(store, principal, request, operation):
+    if principal.kind != 'registered':
+        raise Denied('Sign in for joint ventures')
+    fields = JOINT_FIELDS[operation]
+    exact(request, ('resource', 'operation', *fields))
+    args = tuple(joint_value(request, field) for field in fields)
+    placeholders = ','.join('%s' for _ in args)
+    command = operation.replace('-', '_')
+    transaction = store.tree if operation in JOINT_READS else store.mutation
+    try:
+        with transaction(principal) as db:
+            result, = db.execute(f'SELECT webos_cap_table.{command}({placeholders})', args).fetchone()
+    except psycopg.errors.InsufficientPrivilege as error:
+        raise web.HTTPForbidden(text=error.diag.message_primary) from error
+    if operation in ('joint-attach', 'joint-owner-post') and store.on_project_activity:
+        store.on_project_activity(principal)
+    return result
+
+
 def dispatch(store, principal, request):
     operation = request.get('operation')
     if request.get('resource') != 'cap-table' or not isinstance(operation,str):
         raise Denied('Expected a Cap Table command')
+    if operation in JOINT_FIELDS:
+        return joint_request(store, principal, request, operation)
     if operation in TEAMS:
         return dispatch_project(store, principal, request, app='cap-table')
     if operation in PROJECT_FIELDS:

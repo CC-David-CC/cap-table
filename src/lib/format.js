@@ -21,6 +21,7 @@ const DEFAULT_CURRENCY = 'USD';
  * an import carries is honored too - this list is the picker, not the rule.
  */
 export const CURRENCIES = [
+  { code: 'XCC', label: 'CodiCoin' },
   { code: 'USD', label: 'US dollar' },
   { code: 'EUR', label: 'Euro' },
   { code: 'GBP', label: 'Pound sterling' },

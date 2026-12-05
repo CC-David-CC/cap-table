@@ -1,0 +1,660 @@
+BEGIN;
+
+CREATE TABLE webos_cap_table.joint_venture (
+    id uuid PRIMARY KEY,
+    business uuid NOT NULL REFERENCES webos_teams.business,
+    manager text NOT NULL REFERENCES webos_identity.subject,
+    title text NOT NULL,
+    cap_item uuid NOT NULL,
+    issuer text NOT NULL,
+    cap_source bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    contract_source bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    contract_name text NOT NULL,
+    contract_pdf text NOT NULL REFERENCES webos_files.content,
+    route uuid NOT NULL REFERENCES webos_accounting.route,
+    distribution_account text NOT NULL,
+    expense_account text NOT NULL,
+    approval_percent integer NOT NULL CHECK(approval_percent BETWEEN 1 AND 100),
+    digest text NOT NULL,
+    request jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE(business,cap_item,issuer),
+    FOREIGN KEY(manager,cap_item) REFERENCES webos_files.item
+);
+CREATE TABLE webos_cap_table.joint_holder (
+    venture uuid REFERENCES webos_cap_table.joint_venture,
+    person text NOT NULL REFERENCES webos_identity.subject,
+    holder text NOT NULL,
+    certificate text NOT NULL,
+    basis text NOT NULL,
+    name text NOT NULL,
+    shares bigint NOT NULL CHECK(shares>0),
+    contribution bigint NOT NULL CHECK(contribution>0),
+    votes bigint NOT NULL CHECK(votes>0),
+    signed_at timestamptz,
+    PRIMARY KEY(venture,holder),
+    UNIQUE(venture,person),
+    UNIQUE(venture,certificate)
+);
+CREATE INDEX joint_holder_person ON webos_cap_table.joint_holder(person,venture);
+CREATE TABLE webos_cap_table.joint_distribution (
+    id uuid PRIMARY KEY,
+    venture uuid NOT NULL REFERENCES webos_cap_table.joint_venture,
+    title text NOT NULL,
+    amount bigint NOT NULL CHECK(amount>0),
+    proposed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE(venture,id)
+);
+CREATE TABLE webos_cap_table.joint_ballot (
+    venture uuid NOT NULL,
+    distribution uuid NOT NULL,
+    holder text NOT NULL,
+    approved boolean NOT NULL,
+    signed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(distribution,holder),
+    FOREIGN KEY(venture,distribution) REFERENCES webos_cap_table.joint_distribution(venture,id),
+    FOREIGN KEY(venture,holder) REFERENCES webos_cap_table.joint_holder(venture,holder)
+);
+CREATE TABLE webos_cap_table.joint_cash (
+    operation bigint PRIMARY KEY REFERENCES webos_ledger.operations,
+    venture uuid NOT NULL,
+    holder text NOT NULL,
+    distribution uuid,
+    event uuid UNIQUE NOT NULL REFERENCES webos_accounting.event,
+    FOREIGN KEY(venture,holder) REFERENCES webos_cap_table.joint_holder(venture,holder),
+    FOREIGN KEY(venture,distribution) REFERENCES webos_cap_table.joint_distribution(venture,id)
+);
+CREATE UNIQUE INDEX joint_one_contribution ON webos_cap_table.joint_cash(venture,holder) WHERE distribution IS NULL;
+CREATE UNIQUE INDEX joint_one_payment ON webos_cap_table.joint_cash(distribution,holder) WHERE distribution IS NOT NULL;
+CREATE TABLE webos_cap_table.joint_owner_books (
+    venture uuid NOT NULL,
+    holder text NOT NULL,
+    item uuid NOT NULL,
+    original bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    book text NOT NULL,
+    wallet text NOT NULL,
+    investment text NOT NULL,
+    income text NOT NULL,
+    expense text NOT NULL,
+    PRIMARY KEY(venture,holder),
+    FOREIGN KEY(venture,holder) REFERENCES webos_cap_table.joint_holder(venture,holder)
+);
+CREATE TABLE webos_cap_table.joint_owner_journals (
+    operation bigint PRIMARY KEY REFERENCES webos_cap_table.joint_cash,
+    journal jsonb NOT NULL,
+    accepted bigint REFERENCES webos_exchange.file_revision
+);
+ALTER TABLE webos_cap_table.joint_venture ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_cap_table.joint_holder ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_cap_table.joint_distribution ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_cap_table.joint_ballot ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_cap_table.joint_cash ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_cap_table.joint_owner_books ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_cap_table.joint_owner_journals ENABLE ROW LEVEL SECURITY;
+
+CREATE FUNCTION webos_cap_table.joint_actor(op text) RETURNS text LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_files.actor_for(op);
+BEGIN
+    IF NOT EXISTS(SELECT FROM unnest(ARRAY['cap-table','contracts','accounting']) app WHERE webos_files.app_available_to(app,who))
+        THEN RAISE EXCEPTION 'Sign in for joint ventures' USING ERRCODE='42501'; END IF;
+    RETURN who;
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_manager(v webos_cap_table.joint_venture,who text) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(v.manager=who AND webos_accounting.tender_buyer(v.business,who),false)
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_access(wanted uuid,who text,management boolean DEFAULT false)
+RETURNS webos_cap_table.joint_venture LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+DECLARE v webos_cap_table.joint_venture;
+BEGIN
+    SELECT * INTO v FROM webos_cap_table.joint_venture WHERE id=wanted;
+    IF NOT webos_cap_table.joint_manager(v,who) AND (management OR NOT EXISTS(
+        SELECT FROM webos_cap_table.joint_holder h WHERE (h.venture,h.person)=(wanted,who)
+            AND webos_business.owns(v.business,who))) THEN
+        RAISE EXCEPTION 'This joint venture is unavailable to your account' USING ERRCODE='42501'; END IF;
+    RETURN v;
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_contracts(f webos_files.current_app_project)
+RETURNS TABLE(contract text,document text,digest text,title text,name text) LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT c.id,d.id,d.digest,c.title,split_part(d.path,'/',4)
+    FROM webos_contracts.book b JOIN webos_contracts.contract c USING(book)
+    JOIN webos_contracts.attachment d ON (d.book,d.contract)=(c.book,c.id)
+    JOIN webos_files.content bytes ON bytes.digest=d.digest
+    WHERE (b.owner_subject,b.item,b.ordinal)=(f.subject,f.id,f.ordinal) AND c.status='active'
+      AND c.attrs->>'deletedAt' IS NULL AND d.attrs->>'deletedAt' IS NULL AND d.path ~* '\.pdf$'
+      AND split_part(d.path,'/',4) ~ '^[^/\\[:cntrl:]]+$'
+      AND octet_length(bytes.bytes) BETWEEN 6 AND 4194304 AND substring(bytes.bytes FOR 5)=convert_to('%PDF-','UTF8')
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_destination(r webos_accounting.route) RETURNS webos_accounting.book
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT b.* FROM webos_teams.project p JOIN webos_files.current_app_project f ON (f.subject,f.id)=(p.owner_subject,p.item)
+    CROSS JOIN LATERAL webos_accounting.tender_books(f,'XCC') b
+    WHERE (p.business,p.project,b.local_id)=(r.business,r.destination,r.destination_book)
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_accounts(b webos_accounting.book) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(jsonb_agg(jsonb_build_object('id',r.id,'name',r.fields->>'name','type',r.fields->>'type')
+        ORDER BY r.fields->>'name',r.id),'[]')
+    FROM webos_accounting.record r WHERE (r.book,r.collection)=(b.book,'accounts') AND coalesce((r.fields->>'active')::boolean,true)
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_has_account(b webos_accounting.book,key text,types text[]) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT EXISTS(SELECT FROM webos_accounting.record r WHERE (r.book,r.collection,r.id)=(b.book,'accounts',key)
+       AND r.fields->>'type'=ANY(types) AND coalesce((r.fields->>'active')::boolean,true))
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_subscriptions(entry webos_files.current_entry,issuer_value text)
+RETURNS TABLE(certificate text,holder text,name text,shares bigint,principal bigint,basis text)
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT s->>'id',p->>'id',p->>'name',(s->>'quantity')::bigint,
+        (t.minor/100)::bigint,webos_cap_table.finance_basis(b.backup,s)
+    FROM webos_cap_table.issuer_backups(entry.subject,entry.id,entry.ordinal) b
+    CROSS JOIN LATERAL jsonb_array_elements(b.backup->'securities') s
+    JOIN LATERAL jsonb_array_elements(b.backup->'stakeholders') p ON p->>'id'=s->>'stakeholderId'
+    CROSS JOIN LATERAL (SELECT coalesce((s->>'cashInvested')::numeric,
+        (s->>'quantity')::numeric*(s->>'pricePerShare')::numeric)*100 AS minor) t
+    WHERE b.issuer=issuer_value AND b.backup#>>'{company,currency}'='XCC' AND webos_cap_table.primary_cash_issue(s)
+      AND (s->>'quantity')::numeric BETWEEN 1 AND 90071992547409 AND mod((s->>'quantity')::numeric,1)=0
+      AND t.minor BETWEEN 100 AND 9007199254740900 AND mod(t.minor,100)=0
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_terms_current(v webos_cap_table.joint_venture,entry webos_files.current_entry) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT EXISTS(SELECT FROM webos_cap_table.issuer_backups(entry.subject,entry.id,entry.ordinal) b WHERE b.issuer=v.issuer
+        AND b.backup#>>'{company,currency}'='XCC'
+        AND (SELECT count(*) FROM jsonb_array_elements(b.backup->'securities') s
+              WHERE s->>'kind'='shares' AND nullif(s->>'closedAt','') IS NULL AND nullif(s->>'cancelledDate','') IS NULL)
+           =(SELECT count(*) FROM webos_cap_table.joint_holder h WHERE h.venture=v.id))
+      AND NOT EXISTS(SELECT FROM webos_cap_table.joint_holder h WHERE h.venture=v.id
+        AND NOT EXISTS(SELECT FROM webos_cap_table.joint_subscriptions(entry,v.issuer) t WHERE
+            (t.holder,t.certificate,t.shares,t.principal,t.basis)=(h.holder,h.certificate,h.shares,h.contribution,h.basis)))
+      AND NOT EXISTS(SELECT FROM webos_business.ownership o WHERE o.business=v.business AND o.until_at IS NULL
+            AND NOT EXISTS(SELECT FROM webos_cap_table.joint_holder h WHERE (h.venture,h.person)=(v.id,o.owner)))
+      AND NOT EXISTS(SELECT FROM webos_cap_table.joint_holder h WHERE h.venture=v.id AND NOT webos_business.owns(v.business,h.person))
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_contribution_purpose(wanted uuid,holder_value text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+    SELECT 'Venture subscription '||wanted||' '||left(encode(sha256(convert_to(holder_value,'UTF8')),'hex'),24)
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_distribution_purpose(wanted uuid,holder_value text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+    SELECT 'Venture distribution '||wanted||' '||left(encode(sha256(convert_to(holder_value,'UTF8')),'hex'),24)
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_approved(d webos_cap_table.joint_distribution) RETURNS timestamptz
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    WITH totals AS (SELECT sum(h.votes) AS votes FROM webos_cap_table.joint_holder h WHERE h.venture=d.venture),
+    affirmative AS (SELECT b.signed_at,sum(h.votes) OVER (ORDER BY b.signed_at,b.holder) AS votes
+        FROM webos_cap_table.joint_ballot b JOIN webos_cap_table.joint_holder h USING(venture,holder)
+        WHERE b.distribution=d.id AND b.approved)
+    SELECT min(a.signed_at) FROM affirmative a CROSS JOIN totals t
+    JOIN webos_cap_table.joint_venture v ON v.id=d.venture WHERE a.votes*100>=t.votes*v.approval_percent
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_allocations(d webos_cap_table.joint_distribution) RETURNS TABLE(holder text,amount bigint)
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    WITH entitlements AS (
+       SELECT h.holder,trunc(d.amount*h.shares::numeric/sum(h.shares) OVER ()) AS whole,
+              mod(d.amount*h.shares::numeric,sum(h.shares) OVER ()) AS remainder
+       FROM webos_cap_table.joint_holder h WHERE h.venture=d.venture
+    ), ordered AS (
+       SELECT e.*,sum(whole) OVER () AS total,row_number() OVER(ORDER BY remainder DESC,holder) AS rank FROM entitlements e
+    )
+    SELECT o.holder,(o.whole+CASE WHEN o.rank<=d.amount-o.total THEN 1 ELSE 0 END)::bigint FROM ordered o
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_list() RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('read');
+BEGIN
+    RETURN jsonb_build_object('businesses',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',b.id,'name',b.name)
+        ORDER BY b.name,b.id),'[]') FROM webos_teams.business b WHERE webos_accounting.tender_buyer(b.id,who)),
+      'ventures',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',v.id,'title',v.title,
+         'business',webos_business.wallet_name('party:'||v.business)) ORDER BY v.created_at DESC,v.id),'[]')
+        FROM webos_cap_table.joint_venture v WHERE webos_cap_table.joint_manager(v,who) OR
+          (webos_business.owns(v.business,who) AND EXISTS(SELECT FROM webos_cap_table.joint_holder h
+            WHERE (h.venture,h.person)=(v.id,who)))));
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_details(wanted uuid) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('read'); v webos_cap_table.joint_venture; manager_view boolean; own text;
+BEGIN
+    v:=webos_cap_table.joint_access(wanted,who);
+    manager_view:=webos_cap_table.joint_manager(v,who);
+    SELECT h.holder INTO own FROM webos_cap_table.joint_holder h WHERE (h.venture,h.person)=(v.id,who)
+       AND webos_business.owns(v.business,who);
+    RETURN jsonb_build_object('id',v.id,'title',v.title,'business',v.business,'company',webos_business.wallet_name('party:'||v.business),
+        'manager',webos_business.wallet_name(v.manager),'canManage',manager_view,'myHolder',own,'issuer',v.issuer,
+        'contract',(SELECT token FROM webos_exchange.revision_info WHERE revision=v.contract_source),
+        'capRevision',(SELECT token FROM webos_exchange.revision_info WHERE revision=v.cap_source),
+        'pdf',v.contract_pdf,'digest',v.digest,'approvalPercent',v.approval_percent,'fee',webos_ledger.transfer_price(),
+        'ready',NOT EXISTS(SELECT FROM webos_cap_table.joint_holder h WHERE h.venture=wanted
+             AND (h.signed_at IS NULL OR NOT EXISTS(SELECT FROM webos_cap_table.joint_cash c
+                 WHERE (c.venture,c.holder)=(wanted,h.holder) AND c.distribution IS NULL))),
+        'holders',(SELECT jsonb_agg(jsonb_build_object('holder',h.holder,'name',h.name,'certificate',h.certificate,
+            'shares',h.shares,'votes',h.votes,'contribution',h.contribution,'signedAt',h.signed_at,'funded',op.seq IS NOT NULL,
+            'person',CASE WHEN manager_view OR h.holder=own THEN h.person END,
+            'username',CASE WHEN manager_view OR h.holder=own THEN webos_business.wallet_name(h.person) END,
+            'purpose',CASE WHEN h.holder=own THEN webos_cap_table.joint_contribution_purpose(wanted,h.holder) END,
+            'reference',CASE WHEN manager_view OR h.holder=own THEN op.reference END,
+            'fee',CASE WHEN h.holder=own THEN op.transfer_fee END,
+            'ownerEdition',CASE WHEN h.holder=own THEN edition.token END,
+            'journal',CASE WHEN manager_view THEN c.event END)
+            ORDER BY h.name,h.holder)
+            FROM webos_cap_table.joint_holder h LEFT JOIN webos_cap_table.joint_cash c
+                ON (c.venture,c.holder)=(wanted,h.holder) AND c.distribution IS NULL
+            LEFT JOIN webos_ledger.operations op ON op.seq=c.operation
+            LEFT JOIN webos_cap_table.joint_owner_journals j ON j.operation=c.operation
+            LEFT JOIN webos_exchange.revision_info edition ON edition.revision=j.accepted WHERE h.venture=wanted),
+        'ownerBook',(SELECT jsonb_build_object('item',b.item,'book',b.book) FROM webos_cap_table.joint_owner_books b
+            WHERE (b.venture,b.holder)=(wanted,own)),
+        'distributions',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',d.id,'title',d.title,'amount',d.amount,
+            'approvedAt',approval.at,
+            'votes',(SELECT coalesce(jsonb_agg(jsonb_build_object('holder',x.holder,'approved',x.approved)
+                ORDER BY x.signed_at,x.holder),'[]') FROM webos_cap_table.joint_ballot x WHERE x.distribution=d.id),
+            'allocations',(SELECT jsonb_agg(jsonb_build_object('holder',a.holder,'amount',a.amount,'received',coalesce(op.amount,0),
+                'purpose',CASE WHEN manager_view AND approval.at IS NOT NULL AND op.seq IS NULL AND a.amount>0
+                    THEN webos_cap_table.joint_distribution_purpose(d.id,a.holder) END,
+                'reference',CASE WHEN manager_view OR a.holder=own THEN op.reference END,
+                'fee',CASE WHEN manager_view THEN op.transfer_fee END,
+                'ownerEdition',CASE WHEN a.holder=own THEN edition.token END,
+                'journal',CASE WHEN manager_view THEN c.event END) ORDER BY a.holder)
+                FROM webos_cap_table.joint_allocations(d) a LEFT JOIN webos_cap_table.joint_cash c
+                    ON (c.distribution,c.holder)=(d.id,a.holder)
+                LEFT JOIN webos_ledger.operations op ON op.seq=c.operation
+                LEFT JOIN webos_cap_table.joint_owner_journals j ON j.operation=c.operation
+                LEFT JOIN webos_exchange.revision_info edition ON edition.revision=j.accepted))
+                ORDER BY d.proposed_at,d.id),'[]') FROM webos_cap_table.joint_distribution d
+            CROSS JOIN LATERAL (SELECT webos_cap_table.joint_approved(d) AS at) approval WHERE d.venture=wanted));
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_pdf(wanted uuid) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE v webos_cap_table.joint_venture;
+BEGIN
+    v:=webos_cap_table.joint_access(wanted,webos_cap_table.joint_actor('read'));
+    RETURN (SELECT jsonb_build_object('name',v.contract_name,'sha256',c.digest,'data',encode(c.bytes,'base64'))
+        FROM webos_files.content c WHERE c.digest=v.contract_pdf);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_options(team uuid,cap_item uuid,cap_expected text,
+    contract_item uuid,contract_expected text,issuer_value text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('read'); entry webos_files.current_entry; source webos_files.current_app_project;
+    r webos_accounting.route;
+BEGIN
+    IF NOT webos_accounting.tender_buyer(team,who) THEN RAISE EXCEPTION 'Choose a venture you manage' USING ERRCODE='42501'; END IF;
+    entry:=webos_cap_table.manager_entry(team,NULL,cap_item,cap_expected);
+    source:=webos_accounting.tender_source(who,team,contract_item,contract_expected,'contracts/1-json-1');
+    r:=webos_cap_table.funding_route(team,entry,issuer_value);
+    RETURN jsonb_build_object(
+        'contracts',(SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY c.title,c.name),'[]') FROM webos_cap_table.joint_contracts(source) c),
+        'subscriptions',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.name,t.certificate),'[]')
+            FROM webos_cap_table.joint_subscriptions(entry,issuer_value) t),
+        'owners',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',o.owner,'name',u.username) ORDER BY u.username),'[]')
+            FROM webos_business.ownership o JOIN webos_identity.account u ON u.subject=o.owner AND NOT u.disabled
+            WHERE o.business=team AND o.until_at IS NULL),
+        'accounts',webos_cap_table.joint_accounts(webos_cap_table.joint_destination(r)),
+        'equity',(SELECT target_account FROM webos_accounting.account_mapping WHERE (route,source_account)=(r.route,'equity')));
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_offer(wanted uuid,team uuid,cap_item uuid,cap_expected text,
+    contract_item uuid,contract_expected text,issuer_value text,terms jsonb) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('replace'); entry webos_files.current_entry; f webos_files.current_app_project;
+    r webos_accounting.route; b webos_accounting.book; prior webos_cap_table.joint_venture; source record; row record; supplied jsonb;
+    origin bigint; cap bigint; args jsonb:=jsonb_build_array(team,cap_item,cap_expected,contract_item,contract_expected,issuer_value,terms);
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    IF NOT webos_accounting.tender_buyer(team,who) THEN RAISE EXCEPTION 'The appointed venture manager must publish' USING ERRCODE='42501'; END IF;
+    SELECT * INTO prior FROM webos_cap_table.joint_venture WHERE id=wanted;
+    IF FOUND THEN
+        IF prior.manager<>who OR prior.request IS DISTINCT FROM args THEN
+            RAISE EXCEPTION 'This venture reference already has a different charter' USING ERRCODE='WF409'; END IF;
+        RETURN webos_cap_table.joint_details(wanted);
+    END IF;
+    entry:=webos_cap_table.manager_entry(team,NULL,cap_item,cap_expected);
+    f:=webos_accounting.tender_source(who,team,contract_item,contract_expected,'contracts/1-json-1');
+    SELECT * INTO source FROM webos_cap_table.joint_contracts(f) x
+        WHERE (x.contract,x.document,x.digest)=(terms->>'contract',terms->>'document',terms->>'pdf');
+    IF NOT FOUND THEN RAISE EXCEPTION 'Choose the original active charter and its PDF' USING ERRCODE='WF409'; END IF;
+    IF EXISTS(SELECT FROM webos_cap_table.joint_venture v WHERE (v.business,v.cap_item,v.issuer)=(team,entry.id,issuer_value)) THEN
+        RAISE EXCEPTION 'This issuer already has an original joint venture charter' USING ERRCODE='WF409'; END IF;
+    r:=webos_cap_table.funding_route(team,entry,issuer_value);
+    b:=webos_cap_table.joint_destination(r);
+    IF NOT webos_cap_table.joint_has_account(b,terms->>'distributionAccount',ARRAY['equity'])
+       OR NOT webos_cap_table.joint_has_account(b,terms->>'expenseAccount',ARRAY['expense','otherExpense'])
+       OR EXISTS(SELECT FROM webos_accounting.account_mapping WHERE route=r.route AND target_account=terms->>'distributionAccount') THEN
+        RAISE EXCEPTION 'Choose separate equity distributions and settlement expense accounts in the venture book' USING ERRCODE='WF409'; END IF;
+    IF jsonb_array_length(terms->'owners')<2 THEN
+        RAISE EXCEPTION 'Name at least two current co-owners paired to the original share certificates' USING ERRCODE='WF409'; END IF;
+    IF EXISTS(SELECT FROM webos_cap_table.funding a JOIN jsonb_array_elements(terms->'owners') o
+          ON a.certificate=o->>'certificate' WHERE a.route=r.route) THEN
+        RAISE EXCEPTION 'Register these original subscriptions before recognizing their cash' USING ERRCODE='WF409'; END IF;
+    PERFORM webos_teams.bind_app_project(team,f.id,contract_expected,'contracts/1-json-1');
+    origin:=webos_exchange.reference(f.subject,f.id,f.ordinal);
+    cap:=webos_exchange.reference(entry.subject,entry.id,entry.ordinal);
+    INSERT INTO webos_cap_table.joint_venture(id,business,manager,title,cap_item,issuer,cap_source,contract_source,contract_name,
+        contract_pdf,route,distribution_account,expense_account,approval_percent,digest,request)
+      VALUES(wanted,team,who,source.title,entry.id,issuer_value,cap,origin,source.name,source.digest,r.route,terms->>'distributionAccount',
+        terms->>'expenseAccount',(terms->>'approvalPercent')::integer,encode(sha256(convert_to(jsonb_build_array(wanted,cap,origin,args)::text,'UTF8')),'hex'),args);
+    FOR supplied IN SELECT value FROM jsonb_array_elements(terms->'owners') LOOP
+        SELECT * INTO row FROM webos_cap_table.joint_subscriptions(entry,issuer_value) t WHERE t.certificate=supplied->>'certificate';
+        IF NOT FOUND OR NOT webos_business.owns(team,supplied->>'person') OR NOT webos_files.app_available_to('cap-table',supplied->>'person')
+            OR EXISTS(SELECT FROM webos_cap_table.joint_holder h WHERE h.venture=wanted
+                AND (h.person=supplied->>'person' OR h.holder=row.holder OR h.certificate=row.certificate)) THEN
+            RAISE EXCEPTION 'Give each current co-owner one distinct signed subscription and voting weight' USING ERRCODE='WF409'; END IF;
+        INSERT INTO webos_cap_table.joint_holder(venture,person,holder,certificate,basis,name,shares,contribution,votes)
+        VALUES(wanted,supplied->>'person',row.holder,row.certificate,row.basis,row.name,row.shares,row.principal,(supplied->>'votes')::bigint);
+    END LOOP;
+    IF NOT webos_cap_table.joint_terms_current((SELECT v FROM webos_cap_table.joint_venture v WHERE v.id=wanted),entry) THEN
+        RAISE EXCEPTION 'Match every current co-owner and outstanding share certificate to the charter' USING ERRCODE='WF409'; END IF;
+    RETURN webos_cap_table.joint_details(wanted);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_sign(wanted uuid,proof text) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('replace'); v webos_cap_table.joint_venture;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    v:=webos_cap_table.joint_access(wanted,who);
+    IF proof IS DISTINCT FROM v.digest THEN RAISE EXCEPTION 'Review the identical original charter and ownership terms' USING ERRCODE='WF409'; END IF;
+    UPDATE webos_cap_table.joint_holder SET signed_at=coalesce(signed_at,clock_timestamp()) WHERE (venture,person)=(wanted,who)
+      AND webos_business.owns(v.business,who);
+    IF NOT FOUND THEN RAISE EXCEPTION 'A named co-owner must sign these terms' USING ERRCODE='42501'; END IF;
+    RETURN webos_cap_table.joint_details(wanted);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_resolution(wanted uuid,entry uuid,caption text,principal bigint) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('replace'); v webos_cap_table.joint_venture; prior webos_cap_table.joint_distribution;
+    saved webos_files.current_entry;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    v:=webos_cap_table.joint_access(wanted,who,true);
+    SELECT * INTO prior FROM webos_cap_table.joint_distribution WHERE id=entry;
+    IF FOUND THEN
+        IF (prior.venture,prior.title,prior.amount) IS DISTINCT FROM (wanted,caption,principal) THEN
+            RAISE EXCEPTION 'Keep the original proposed distribution amount and title' USING ERRCODE='WF409'; END IF;
+        RETURN webos_cap_table.joint_details(wanted);
+    END IF;
+    saved:=webos_cap_table.catalog_entry(who,v.cap_item,'cap-table/1-json-1');
+    IF NOT coalesce(webos_cap_table.joint_terms_current(v,saved),false) OR
+        NOT (webos_cap_table.joint_details(wanted)->>'ready')::boolean THEN
+        RAISE EXCEPTION 'Recover the agreed holdings, signatures and funded subscriptions before proposing a distribution' USING ERRCODE='WF409'; END IF;
+    INSERT INTO webos_cap_table.joint_distribution(id,venture,title,amount) VALUES(entry,wanted,caption,principal);
+    RETURN webos_cap_table.joint_details(wanted);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_vote(wanted uuid,entry uuid,approved_value boolean) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('replace'); v webos_cap_table.joint_venture; h webos_cap_table.joint_holder; original boolean;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    v:=webos_cap_table.joint_access(wanted,who);
+    SELECT * INTO h FROM webos_cap_table.joint_holder WHERE (venture,person)=(wanted,who);
+    IF h.signed_at IS NULL OR NOT webos_business.owns(v.business,who) THEN
+        RAISE EXCEPTION 'A signed co-owner must cast this vote' USING ERRCODE='42501'; END IF;
+    IF NOT EXISTS(SELECT FROM webos_cap_table.joint_distribution WHERE (venture,id)=(wanted,entry)) THEN
+        RAISE EXCEPTION 'Choose the venture’s original proposed distribution' USING ERRCODE='WF409'; END IF;
+    SELECT b.approved INTO original FROM webos_cap_table.joint_ballot b WHERE (b.distribution,b.holder)=(entry,h.holder);
+    IF FOUND AND original IS DISTINCT FROM approved_value THEN
+        RAISE EXCEPTION 'Keep the original signed vote' USING ERRCODE='WF409'; END IF;
+    IF NOT FOUND THEN
+        INSERT INTO webos_cap_table.joint_ballot(venture,distribution,holder,approved) VALUES(wanted,entry,h.holder,approved_value);
+    END IF;
+    RETURN webos_cap_table.joint_details(wanted);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_transfer(reference_value text,origin text,target text,by_person text,
+    purpose_value text,principal bigint,approved timestamptz) RETURNS webos_ledger.operations
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT o.* FROM webos_ledger.operations o JOIN webos_business.transfer_signature t ON t.operation=o.seq
+    WHERE (o.reference,o.subject,o.kind,o.status,o.amount,t.signer,t.purpose)=
+          (reference_value,origin,'transfer','posted',principal,by_person,purpose_value)
+      AND o.created_at>=floor(extract(epoch FROM approved))
+      AND EXISTS(SELECT FROM webos_ledger.movements m WHERE (m.operation,m.source,m.destination,m.amount)=
+         (o.seq,'regular:'||origin,'regular:'||target,principal))
+      AND (o.transfer_fee=0 OR EXISTS(SELECT FROM webos_ledger.movements m WHERE (m.operation,m.source,m.destination,m.amount)=
+         (o.seq,'regular:'||origin,'treasury',o.transfer_fee)))
+      AND NOT EXISTS(SELECT FROM webos_ledger.operations r WHERE (r.related,r.kind,r.status)=(o.reference,'reversal','posted'))
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_capital_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE v webos_cap_table.joint_venture; h webos_cap_table.joint_holder; reference_value text;
+    op webos_ledger.operations; allowed_at timestamptz;
+BEGIN
+    SELECT * INTO v FROM webos_cap_table.joint_venture WHERE route=NEW.route;
+    IF NOT FOUND THEN RETURN NEW; END IF;
+    SELECT * INTO h FROM webos_cap_table.joint_holder WHERE (venture,certificate)=(v.id,NEW.certificate);
+    SELECT b.reference INTO reference_value FROM webos_accounting.bank_reference b WHERE b.canonical=NEW.posted;
+    SELECT max(x.signed_at) INTO allowed_at FROM webos_cap_table.joint_holder x WHERE x.venture=v.id
+        HAVING count(*)=count(x.signed_at);
+    op:=webos_cap_table.joint_transfer(reference_value,h.person,'party:'||v.business,h.person,
+        webos_cap_table.joint_contribution_purpose(v.id,h.holder),h.contribution,allowed_at);
+    IF op.seq IS NULL OR NEW.basis IS DISTINCT FROM h.basis OR NOT webos_business.owns(v.business,h.person) OR
+       NOT webos_cap_table.joint_manager(v,NEW.actor) THEN
+        RAISE EXCEPTION 'Recognize the original signed joint venture contribution from Ledger' USING ERRCODE='WF409'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER joint_capital_guard BEFORE INSERT ON webos_cap_table.funding
+FOR EACH ROW EXECUTE FUNCTION webos_cap_table.joint_capital_guard();
+
+CREATE FUNCTION webos_cap_table.joint_capital_reversal_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    IF EXISTS(SELECT FROM webos_cap_table.funding f JOIN webos_cap_table.joint_venture v ON v.route=f.route
+        WHERE f.approval=NEW.approval) THEN
+        RAISE EXCEPTION 'The signed joint venture contribution is tied to its original posted Ledger transfer' USING ERRCODE='WF409'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER joint_capital_reversal_guard BEFORE INSERT ON webos_cap_table.funding_reversal
+FOR EACH ROW EXECUTE FUNCTION webos_cap_table.joint_capital_reversal_guard();
+
+CREATE FUNCTION webos_cap_table.joint_attach(wanted uuid,holder_value text,entry uuid,reference_value text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('replace'); v webos_cap_table.joint_venture; h webos_cap_table.joint_holder;
+    prior webos_cap_table.joint_cash; d webos_cap_table.joint_distribution; native webos_files.current_entry;
+    op webos_ledger.operations; allowed_at timestamptz; link webos_accounting.route; b webos_accounting.book;
+    accounted uuid; principal bigint; mapping jsonb; lines jsonb; paid_day date;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    v:=webos_cap_table.joint_access(wanted,who,true);
+    SELECT * INTO h FROM webos_cap_table.joint_holder WHERE (venture,holder)=(wanted,holder_value);
+    IF NOT FOUND THEN RAISE EXCEPTION 'Choose an original co-owner' USING ERRCODE='WF409'; END IF;
+    SELECT * INTO prior FROM webos_cap_table.joint_cash c WHERE (c.venture,c.holder)=(wanted,holder_value)
+        AND c.distribution IS NOT DISTINCT FROM entry;
+    IF FOUND THEN
+        IF (SELECT o.reference FROM webos_ledger.operations o WHERE o.seq=prior.operation) IS DISTINCT FROM reference_value THEN
+            RAISE EXCEPTION 'Keep the original signed cash receipt' USING ERRCODE='WF409'; END IF;
+        RETURN webos_cap_table.joint_details(wanted);
+    END IF;
+    native:=webos_cap_table.catalog_entry(who,v.cap_item,'cap-table/1-json-1');
+    SELECT * INTO STRICT link FROM webos_accounting.route WHERE route=v.route;
+    IF entry IS NULL THEN
+        IF NOT coalesce(webos_cap_table.joint_terms_current(v,native),false) THEN
+            RAISE EXCEPTION 'The original accepted Cap Table subscriptions must still match the charter' USING ERRCODE='WF409'; END IF;
+        SELECT max(x.signed_at) INTO allowed_at FROM webos_cap_table.joint_holder x WHERE x.venture=wanted
+            HAVING count(*)=count(x.signed_at);
+        op:=webos_cap_table.joint_transfer(reference_value,h.person,'party:'||v.business,h.person,
+            webos_cap_table.joint_contribution_purpose(wanted,holder_value),h.contribution,allowed_at);
+    ELSE
+        SELECT * INTO d FROM webos_cap_table.joint_distribution WHERE (venture,id)=(wanted,entry);
+        allowed_at:=webos_cap_table.joint_approved(d);
+        SELECT a.amount INTO principal FROM webos_cap_table.joint_allocations(d) a WHERE a.holder=holder_value;
+        op:=webos_cap_table.joint_transfer(reference_value,'party:'||v.business,h.person,who,
+            webos_cap_table.joint_distribution_purpose(entry,holder_value),principal,allowed_at);
+    END IF;
+    IF op.seq IS NULL OR EXISTS(SELECT FROM webos_cap_table.joint_cash WHERE operation=op.seq) THEN
+        RAISE EXCEPTION 'Enter the posted Ledger receipt for the approved holder, amount, and purpose' USING ERRCODE='WF409'; END IF;
+    IF op.amount+op.transfer_fee::numeric>90071992547409 THEN
+        RAISE EXCEPTION 'The principal and fee exceed the supported journal amount' USING ERRCODE='WF409'; END IF;
+    paid_day:=(to_timestamp(op.created_at) AT TIME ZONE 'UTC')::date;
+    IF entry IS NULL THEN
+        SELECT f.posted INTO accounted FROM webos_cap_table.funding f
+            JOIN webos_accounting.bank_reference br ON br.canonical=f.posted
+            LEFT JOIN webos_cap_table.funding_reversal r ON r.approval=f.approval
+        WHERE (f.route,f.certificate,br.reference,f.basis)=(v.route,h.certificate,reference_value,h.basis) AND r.approval IS NULL;
+        IF accounted IS NULL THEN
+            accounted:=(webos_cap_table.approve_funding(v.business,NULL,native.id,native.id::text||'.'||native.ordinal,
+              v.issuer,h.certificate,gen_random_uuid(),reference_value,paid_day)->>'event')::uuid;
+        END IF;
+    ELSE
+        b:=webos_cap_table.joint_destination(link);
+        IF NOT webos_cap_table.joint_has_account(b,v.distribution_account,ARRAY['equity']) OR
+            NOT webos_cap_table.joint_has_account(b,v.expense_account,ARRAY['expense','otherExpense']) OR
+            coalesce(b.backup_header#>>'{settings,closeDate}','')>=paid_day::text THEN
+            RAISE EXCEPTION 'Use the signed distribution and fee accounts in an open Accounting period' USING ERRCODE='WF409'; END IF;
+        SELECT jsonb_object_agg(source_account,target_account) INTO mapping FROM webos_accounting.account_mapping WHERE route=link.route;
+        lines:=jsonb_build_array(jsonb_build_array(v.distribution_account,op.amount*100,h.name),
+            jsonb_build_array(mapping->>'bank',-(op.amount+op.transfer_fee)*100,reference_value));
+        IF op.transfer_fee>0 THEN lines:=lines||jsonb_build_array(jsonb_build_array(v.expense_account,op.transfer_fee*100,'Ledger sending fee')); END IF;
+        accounted:=webos_accounting.emit(link,'joint-distribution:'||entry||':'||holder_value,native.ordinal,
+            'joint-distribution',paid_day,'XCC',d.title||' · '||h.name||' · '||reference_value,lines,mapping->>'bank',reference_value);
+        INSERT INTO webos_accounting.prerequisite(event,required)
+            SELECT accounted,c.event FROM webos_cap_table.joint_cash c WHERE c.venture=wanted AND c.distribution IS NULL;
+    END IF;
+    INSERT INTO webos_cap_table.joint_cash(operation,venture,holder,distribution,event)
+    VALUES(op.seq,wanted,holder_value,entry,accounted);
+    RETURN webos_cap_table.joint_details(wanted);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_owner(wanted uuid,who text) RETURNS webos_cap_table.joint_holder
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+DECLARE v webos_cap_table.joint_venture; h webos_cap_table.joint_holder;
+BEGIN
+    v:=webos_cap_table.joint_access(wanted,who);
+    SELECT * INTO h FROM webos_cap_table.joint_holder WHERE (venture,person)=(wanted,who);
+    IF h.signed_at IS NULL OR NOT webos_business.owns(v.business,who) THEN
+        RAISE EXCEPTION 'Open your own signed ownership statement' USING ERRCODE='42501'; END IF;
+    RETURN h;
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_owner_options(wanted uuid,project_id uuid,expected text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('read'); f webos_files.current_app_project;
+BEGIN
+    PERFORM webos_cap_table.joint_owner(wanted,who);
+    f:=webos_accounting.tender_source(who,NULL,project_id,expected,'accounting/1-json-1');
+    IF EXISTS(SELECT FROM webos_teams.project p WHERE (p.owner_subject,p.item)=(who,f.id)) THEN
+        RAISE EXCEPTION 'Open your personal Accounting book for this private investment' USING ERRCODE='WF409'; END IF;
+    RETURN (SELECT coalesce(jsonb_agg(jsonb_build_object('id',b.local_id,'name',coalesce(b.profile->>'name',b.local_id),
+             'accounts',webos_cap_table.joint_accounts(b)) ORDER BY b.position),'[]')
+            FROM webos_accounting.tender_books(f,'XCC') b);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_owner_mapping(b webos_accounting.book,book webos_cap_table.joint_owner_books)
+RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT webos_cap_table.joint_has_account(b,book.wallet,ARRAY['bank','otherCurrentAsset'])
+      AND webos_cap_table.joint_has_account(b,book.investment,ARRAY['otherAsset','otherCurrentAsset','fixedAsset'])
+      AND webos_cap_table.joint_has_account(b,book.income,ARRAY['income','otherIncome'])
+      AND webos_cap_table.joint_has_account(b,book.expense,ARRAY['expense','otherExpense'])
+      AND book.wallet<>book.investment
+$$;
+
+CREATE FUNCTION webos_cap_table.joint_owner_link(wanted uuid,project_id uuid,expected text,settings jsonb) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('replace'); h webos_cap_table.joint_holder; f webos_files.current_app_project;
+    b webos_accounting.book; original webos_cap_table.joint_owner_books; selected webos_cap_table.joint_owner_books;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    h:=webos_cap_table.joint_owner(wanted,who);
+    SELECT * INTO original FROM webos_cap_table.joint_owner_books WHERE (venture,holder)=(wanted,h.holder);
+    IF FOUND THEN
+        IF (original.item,original.book,original.wallet,original.investment,original.income,original.expense,
+            (SELECT token FROM webos_exchange.revision_info WHERE revision=original.original)) IS DISTINCT FROM
+            (project_id,settings->>'book',settings->>'wallet',settings->>'investment',settings->>'income',settings->>'expense',expected) THEN
+            RAISE EXCEPTION 'Keep your original investment account mapping' USING ERRCODE='WF409'; END IF;
+        RETURN webos_cap_table.joint_details(wanted);
+    END IF;
+    PERFORM webos_cap_table.joint_owner_options(wanted,project_id,expected);
+    f:=webos_accounting.tender_source(who,NULL,project_id,expected,'accounting/1-json-1');
+    SELECT * INTO b FROM webos_accounting.tender_books(f,'XCC') x WHERE x.local_id=settings->>'book';
+    selected:=ROW(wanted,h.holder,f.id,webos_exchange.reference(f.subject,f.id,f.ordinal),b.local_id,
+        settings->>'wallet',settings->>'investment',settings->>'income',settings->>'expense');
+    IF NOT webos_cap_table.joint_owner_mapping(b,selected) THEN
+        RAISE EXCEPTION 'Use separate wallet, invested capital, distributions received, and fee accounts' USING ERRCODE='WF409'; END IF;
+    INSERT INTO webos_cap_table.joint_owner_books SELECT (selected).*;
+    RETURN webos_cap_table.joint_details(wanted);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_owner_post(wanted uuid,reference_value text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_cap_table.joint_actor('replace'); h webos_cap_table.joint_holder; mapping webos_cap_table.joint_owner_books;
+    c webos_cap_table.joint_cash; op webos_ledger.operations; f webos_files.current_app_project; b webos_accounting.book;
+    day_value date; lines jsonb; j jsonb; posted_revision bigint;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    h:=webos_cap_table.joint_owner(wanted,who);
+    SELECT * INTO mapping FROM webos_cap_table.joint_owner_books WHERE (venture,holder)=(wanted,h.holder);
+    IF NOT FOUND THEN RAISE EXCEPTION 'Connect your own CC Accounting book first' USING ERRCODE='WF409'; END IF;
+    SELECT o.* INTO op FROM webos_ledger.operations o WHERE o.reference=reference_value;
+    SELECT * INTO c FROM webos_cap_table.joint_cash x WHERE (x.venture,x.holder,x.operation)=(wanted,h.holder,op.seq);
+    IF NOT FOUND THEN RAISE EXCEPTION 'Choose a reconciled receipt for your own holding' USING ERRCODE='WF409'; END IF;
+    IF EXISTS(SELECT FROM webos_cap_table.joint_owner_journals x WHERE x.operation=c.operation) THEN
+        RETURN webos_cap_table.joint_details(wanted); END IF;
+    f:=webos_accounting.tender_source(who,NULL,mapping.item,NULL,'accounting/1-json-1');
+    SELECT * INTO b FROM webos_accounting.tender_books(f,'XCC') x WHERE x.local_id=mapping.book;
+    day_value:=(to_timestamp(op.created_at) AT TIME ZONE 'UTC')::date;
+    IF NOT webos_cap_table.joint_owner_mapping(b,mapping) OR coalesce(b.backup_header#>>'{settings,closeDate}','')>=day_value::text
+        OR EXISTS(SELECT FROM webos_teams.project p WHERE (p.owner_subject,p.item)=(who,f.id)) THEN
+        RAISE EXCEPTION 'Use your signed account mapping and an open personal Accounting period' USING ERRCODE='WF409'; END IF;
+    IF c.distribution IS NULL THEN
+        lines:=jsonb_build_array(webos_accounting.tender_line(mapping.investment,op.amount*100,'Capital subscribed'),
+            webos_accounting.tender_line(mapping.wallet,-(op.amount+op.transfer_fee)*100,reference_value));
+        IF op.transfer_fee>0 THEN lines:=lines||jsonb_build_array(webos_accounting.tender_line(mapping.expense,
+            op.transfer_fee*100,'Ledger sending fee')); END IF;
+    ELSE
+        lines:=jsonb_build_array(webos_accounting.tender_line(mapping.wallet,op.amount*100,reference_value),
+            webos_accounting.tender_line(mapping.income,-op.amount*100,'Distribution received'));
+    END IF;
+    j:=jsonb_build_object('id','venture-owner-'||c.operation,'num','VENTURE-'||c.operation,'type','journal',
+        'date',day_value,'memo','Joint venture · '||reference_value,'lines',lines);
+    INSERT INTO webos_cap_table.joint_owner_journals(operation,journal) VALUES(c.operation,j);
+    posted_revision:=webos_accounting.tender_write(f,b,j,who);
+    UPDATE webos_cap_table.joint_owner_journals SET accepted=posted_revision WHERE operation=c.operation;
+    RETURN webos_cap_table.joint_details(wanted);
+END $$;
+
+CREATE FUNCTION webos_cap_table.joint_keep_journals() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    IF EXISTS(SELECT FROM webos_cap_table.joint_owner_journals p JOIN webos_cap_table.joint_cash c USING(operation)
+        JOIN webos_cap_table.joint_holder h USING(venture,holder) JOIN webos_cap_table.joint_owner_books l USING(venture,holder)
+        WHERE (h.person,l.item)=(NEW.subject,NEW.id) AND NOT EXISTS(
+          SELECT FROM webos_accounting.snapshot x JOIN webos_accounting.book b USING(snapshot)
+          JOIN webos_accounting.record r ON (r.book,r.collection,r.id)=(b.book,'txns',p.journal->>'id')
+          WHERE (x.owner_subject,x.item,x.ordinal,b.local_id)=(NEW.subject,NEW.id,NEW.ordinal,l.book)
+            AND b.backup_header#>>'{settings,currency}'='XCC'
+            AND r.fields-ARRAY['attachments','createdAt','updatedAt']=p.journal-ARRAY['id','lines']
+            AND (SELECT jsonb_agg(n.fields||jsonb_build_object('accountId',n.account,'debit',n.debit,'credit',n.credit)
+                        ORDER BY n.position) FROM webos_accounting.journal_line n WHERE (n.book,n.txn)=(b.book,r.id))=p.journal->'lines'))
+    THEN RAISE EXCEPTION 'Keep the original investment journals with their signed receipts' USING ERRCODE='WF409'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER joint_keep_journals AFTER INSERT ON webos_files.revision
+FOR EACH ROW WHEN (NEW.codec='accounting/1-json-1') EXECUTE FUNCTION webos_cap_table.joint_keep_journals();
+
+REVOKE ALL ON webos_cap_table.joint_venture,webos_cap_table.joint_holder,webos_cap_table.joint_distribution,
+    webos_cap_table.joint_ballot,webos_cap_table.joint_cash,webos_cap_table.joint_owner_books,webos_cap_table.joint_owner_journals FROM PUBLIC;
+DO $$
+DECLARE entry regprocedure;
+BEGIN
+    FOR entry IN SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+       WHERE n.nspname='webos_cap_table' AND starts_with(p.proname,'joint_') LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',entry);
+    END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION webos_cap_table.joint_list(),webos_cap_table.joint_details(uuid),webos_cap_table.joint_pdf(uuid),
+    webos_cap_table.joint_options(uuid,uuid,text,uuid,text,text),webos_cap_table.joint_offer(uuid,uuid,uuid,text,uuid,text,text,jsonb),
+    webos_cap_table.joint_sign(uuid,text),webos_cap_table.joint_resolution(uuid,uuid,text,bigint),
+    webos_cap_table.joint_vote(uuid,uuid,boolean),webos_cap_table.joint_attach(uuid,text,uuid,text),
+    webos_cap_table.joint_owner_options(uuid,uuid,text),webos_cap_table.joint_owner_link(uuid,uuid,text,jsonb),
+    webos_cap_table.joint_owner_post(uuid,text) TO :"files_role";
+
+COMMIT;

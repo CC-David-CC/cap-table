@@ -18,6 +18,8 @@ export function mount(host) {
     if (!context.valid() || controller.signal.aborted) return;
     const {installIssuerAccess} = await import('./native/issuer-access.mjs');
     if (context.valid() && !controller.signal.aborted) installIssuerAccess(view,context,controller.signal,accountingStore);
+    const {installJointVentures} = await import('./joint-ventures.mjs');
+    installJointVentures(view,context,controller.signal,manifest.id);
   }).catch(error => {
     if (!controller.signal.aborted && ![403,404].includes(error.status)) console.warn('Issuer access unavailable.',error.message);
   });
