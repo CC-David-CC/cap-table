@@ -244,8 +244,9 @@ BEGIN
     END IF;
     entry:=webos_cap_table.manager_entry(team,NULL,cap_item,cap_expected);
     IF terms ? 'companyBefore' THEN
-        SELECT * INTO before_file FROM webos_files.revision r WHERE (r.subject,r.id)=(entry.subject,entry.id)
-          AND r.id::text||'.'||r.ordinal=terms->>'companyBefore';
+        SELECT * INTO before_file FROM webos_files.revision cap_revision
+          WHERE (cap_revision.subject,cap_revision.id)=(entry.subject,entry.id)
+          AND cap_revision.id::text||'.'||cap_revision.ordinal=terms->>'companyBefore';
         IF NOT coalesce(webos_cap_table.company_valid_issuance(entry,before_file,issuer_value),false) THEN
             RAISE EXCEPTION 'Choose the earlier accepted Cap Table before new common shares were issued' USING ERRCODE='WF409'; END IF;
         previous:=webos_exchange.reference(before_file.subject,before_file.id,before_file.ordinal);
