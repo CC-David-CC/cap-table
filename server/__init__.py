@@ -41,6 +41,7 @@ JOINT_FIELDS = {
     'joint-details': ('venture',),
     'joint-pdf': ('venture',),
     'joint-options': JOINT_SOURCE,
+    'company-capital-history': ('business', 'capItem', 'capRevision', 'issuer'),
     'joint-offer': ('venture', *JOINT_SOURCE, 'terms'),
     'joint-sign': ('venture', 'digest'),
     'joint-resolution': ('venture', 'distribution', 'title', 'amount'),
@@ -50,7 +51,7 @@ JOINT_FIELDS = {
     'joint-owner-link': ('venture', 'project', 'revision', 'mapping'),
     'joint-owner-post': ('venture', 'reference'),
 }
-JOINT_READS = {'joint-list', 'joint-details', 'joint-pdf', 'joint-options', 'joint-owner-options'}
+JOINT_READS = {'joint-list', 'joint-details', 'joint-pdf', 'joint-options', 'joint-owner-options', 'company-capital-history'}
 
 
 def uuid(value):
@@ -157,17 +158,13 @@ def joint_value(request, field):
         return 'user:' + uuid(value[5:])
     if field == 'terms':
         fields = ('contract', 'document', 'pdf', 'owners', 'approvalPercent', 'distributionAccount', 'expenseAccount')
-        exact(value, fields)
-        return Jsonb({name: joint_value(value, name) for name in fields})
-    if field == 'owners':
-        fields = ('person', 'certificate', 'votes')
-        if not isinstance(value, list) or not 2 <= len(value) <= 100:
-            raise Denied('Choose between two and one hundred named co-owners')
-        rows = []
-        for owner in value:
-            exact(owner, fields)
-            rows.append({name: joint_value(owner, name) for name in fields})
-        return rows
+        company = isinstance(value, dict) and 'companyBefore' in value
+        exact(value, (*fields, 'companyBefore') if company else fields)
+        terms = {name: joint_value(value, name) for name in fields if name != 'owners'}
+        terms['owners'] = joint_owners(value['owners'], company=company)
+        if company:
+            terms['companyBefore'] = revision(value['companyBefore'])
+        return Jsonb(terms)
     if field == 'mapping':
         fields = ('book', 'wallet', 'investment', 'income', 'expense')
         exact(value, fields)
@@ -190,6 +187,23 @@ def joint_value(request, field):
             return value
         raise Denied('Paste the signed transfer reference from Ledger')
     return key(value)
+
+
+def joint_owners(value, *, company):
+    if not isinstance(value, list) or not 2 <= len(value) <= 100:
+        raise Denied('Choose between two and one hundred named shareholders')
+    address = 'username' if company else 'person'
+    rows = []
+    for owner in value:
+        exact(owner, (address, 'certificate', 'votes'))
+        if company:
+            username = owner['username']
+            if not isinstance(username, str) or not re.fullmatch(r'[a-z][a-z0-9]{2,27}', username):
+                raise Denied('Enter the shareholder’s registered WebOS username')
+        else:
+            username = joint_value(owner, 'person')
+        rows.append({address: username, 'certificate': joint_value(owner, 'certificate'), 'votes': joint_value(owner, 'votes')})
+    return rows
 
 
 def joint_request(store, principal, request, operation):
